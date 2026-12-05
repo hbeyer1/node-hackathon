@@ -25,6 +25,10 @@
   #msg { min-height: 1.4em; font-size: 13px; }
   #hint { position: fixed; top: max(8px, env(safe-area-inset-top)); right: 10px; font-size: 12px; color: #334;
     background: rgba(255,255,255,.7); padding: 6px 10px; border-radius: 8px; pointer-events: none; }
+  body.dark { background: #000; }
+  body.dark #hud, body.dark #hint { background: rgba(0,0,0,.45); color: #b9c6dc; }
+  body.dark #bar button { color: #dfe6f2; background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.2); }
+  #bar { flex-wrap: wrap; padding: 0 8px; }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -37,6 +41,7 @@
 <div id="bar">
   <button id="soundBtn">Sound: Space</button>
   <button id="scaleBtn">Scale: Pentatonic</button>
+  <button id="lookBtn">Look: Glass</button>
   <button id="statsBtn">Stats: on</button>
 </div>
 <div id="start">
@@ -87,6 +92,17 @@ const OCTAVES = 2;
 const TOP = 0.12, BOTTOM = 0.88; // playable vertical region (fraction of screen)
 const PINCH_ON = 0.30, PINCH_OFF = 0.45; // thumb–index distance / palm size
 
+// Visual looks. The first three share one "liquid" shader on black: a simulated water surface that the hands
+// disturb, lit with glassy reflections whose colours split at the edges. Orb is the earlier light look.
+//   hand: how strongly the hand shape itself bulges   wave: water-wave gain   bubble: central lens
+//   fill: milky white body inside the hand            drops: ambient raindrops per second
+const LOOKS = [
+  { name: 'Glass', liquid: true, hand: 1.0, wave: 1.0, bubble: 0, fill: 0.2, drops: 0.3 },
+  { name: 'Water', liquid: true, hand: 0.3, wave: 1.7, bubble: 0, fill: 0, drops: 2.2 },
+  { name: 'Pulse', liquid: true, hand: 1.0, wave: 1.2, bubble: 1, fill: 1, drops: 0 },
+  { name: 'Orb', liquid: false },
+];
+let lookIdx = Math.max(0, LOOKS.findIndex(l => l.name.toLowerCase() === (new URLSearchParams(location.search).get('look') || '').toLowerCase()));
 let soundIdx = 0, scaleIdx = 0, showStats = true;
 let notes = [];
 function buildNotes() {
@@ -244,23 +260,127 @@ void main() {
   col = mix(col, col * 1.08 + 0.05, mask);          // raised areas catch a bit more light
   o = vec4(mix(vec3(1.), col, a), 1.);
 }`;
-let prog, U = {};
+// Water simulation step: r = height, g = velocity. Each pixel is pulled towards its neighbours' average,
+// which makes disturbances travel outwards as waves; uSrc adds new disturbances (fingers, notes, drops).
+const SIM_FRAG = `#version 300 es
+precision highp float;
+uniform sampler2D uPrev; uniform vec2 uTexel; uniform float uAspect;
+uniform vec4 uSrc[16];          // x, y (0..1), radius, strength
+out vec4 o;
+void main() {
+  vec2 uv = gl_FragCoord.xy * uTexel;
+  vec2 s = texture(uPrev, uv).rg;
+  float h = s.r, v = s.g;
+  float avg = (texture(uPrev, uv + vec2(uTexel.x, 0.)).r + texture(uPrev, uv - vec2(uTexel.x, 0.)).r +
+               texture(uPrev, uv + vec2(0., uTexel.y)).r + texture(uPrev, uv - vec2(0., uTexel.y)).r) * 0.25;
+  v += (avg - h) * 1.5;
+  v *= 0.993; h += v; h *= 0.998;
+  for (int i = 0; i < 16; i++) {
+    vec4 q = uSrc[i];
+    if (q.w != 0.) { vec2 d = (uv - q.xy) * vec2(uAspect, 1.); h += q.w * exp(-dot(d, d) / (q.z * q.z)); }
+  }
+  o = vec4(clamp(h, -4., 4.), clamp(v, -4., 4.), 0., 1.);
+}`;
+const LIQUID_FRAG = `#version 300 es
+precision highp float;
+uniform vec2 uRes; uniform float uTime, uLevel;
+uniform vec4 uSeg[${NSEG * 2}];
+uniform vec3 uHand[2];
+uniform vec3 uColA, uColB;
+uniform sampler2D uSim; uniform vec2 uSimTexel;
+uniform vec4 uLook;             // hand, wave, bubble, fill
+out vec4 o;
+float sdSeg(vec2 p, vec2 a, vec2 b) {
+  vec2 pa = p - a, ba = b - a;
+  return length(pa - ba * clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0., 1.));
+}
+float handH(vec2 p, int k) {
+  vec3 hd = uHand[k];
+  if (hd.y < 0.01) return 0.;
+  float acc = 0.;
+  for (int i = 0; i < ${NSEG}; i++) { vec4 s = uSeg[k * ${NSEG} + i]; acc += exp(-22. * sdSeg(p, s.xy, s.zw) / hd.x); }
+  float d = -log(max(acc, 1e-9)) / 22.;
+  return (1. - smoothstep(0.0, 0.25, d)) * hd.y;
+}
+// The "room" the liquid reflects: dark straight ahead, slow bands of light around, two soft key lights.
+// It is looked up with the surface slope, so only tilted parts of the surface light up.
+float env(vec2 q) {
+  float r = length(q), a = atan(q.y, q.x);
+  float bands = pow(0.5 + 0.5 * sin(a * 2. + uTime * 0.35 + r * 5.), 6.);
+  vec2 k1 = q - vec2(-0.35, 0.45), k2 = q - vec2(0.5, -0.3);
+  // gated by r so a flat surface reflects nothing and stays black
+  return smoothstep(0.02, 0.3, r) * (0.04 + 0.9 * bands + 1.6 * exp(-dot(k1, k1) * 7.) + 0.6 * exp(-dot(k2, k2) * 10.));
+}
+void main() {
+  float m = min(uRes.x, uRes.y);
+  vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / m, uv = gl_FragCoord.xy / uRes;
+  float h0 = handH(p, 0), h1 = handH(p, 1), hm = max(h0, h1);
+  // analytic part of the surface: the hands, plus an optional lens in the middle that breathes with the sound
+  float A = (h0 * uHand[0].z + h1 * uHand[1].z) * uLook.x;
+  float R = 0.15 + 0.12 * uLevel;
+  A += uLook.z * 0.9 * (1. - smoothstep(0., R, length(p)));
+  vec2 gA = vec2(dFdx(A), dFdy(A)) * m;
+  // simulated waves
+  vec2 gS = vec2(texture(uSim, uv + vec2(uSimTexel.x, 0.)).r - texture(uSim, uv - vec2(uSimTexel.x, 0.)).r,
+                 texture(uSim, uv + vec2(0., uSimTexel.y)).r - texture(uSim, uv - vec2(0., uSimTexel.y)).r) * uLook.y;
+  vec2 g = gA * 0.06 + gS * 6.0;
+  float gl = length(g);
+  g *= 0.75 * tanh(gl / 0.75) / max(gl, 1e-5);   // steep slopes saturate instead of wrapping into busy rings
+  // each colour channel bends a little differently, which splits bright edges into rainbow fringes
+  vec2 q = p * 0.03;
+  vec3 col = vec3(env(g * 0.91 + q), env(g + q), env(g * 1.09 + q));
+  vec3 tint = mix(uColA, uColB, 0.5 + 0.5 * sin(p.x * 2.5 + p.y * 1.7 + uTime * 0.2));
+  col *= mix(vec3(0.92, 0.96, 1.), tint * 1.5, 0.25);
+  // milky body inside the hand, with the same colour split along its outline
+  vec2 gm = vec2(dFdx(hm), dFdy(hm)) * m;
+  float off = dot(gm, vec2(0.012, 0.006));
+  vec3 body = smoothstep(0.55, 0.9, vec3(hm + off, hm, hm - off));
+  col = mix(col, vec3(0.9, 0.94, 1.) * (0.7 + 0.5 * col), body * uLook.w * 0.85);
+  // faint glow under the surface so it never goes completely dead
+  col += vec3(0.015, 0.03, 0.08) * hm * uLook.x;
+  col *= 1. - 0.35 * smoothstep(0.3, 1.1, length(p));
+  o = vec4(1. - exp(-col * 1.25), 1.);
+}`;
+const progs = {};
+let simOK = false, simW = 0, simH = 0, simTex = [], simFbo = [], simCur = 0;
 function initGL() {
   if (!gl) return;
   const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
     if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
-  prog = gl.createProgram();
-  gl.attachShader(prog, sh(gl.VERTEX_SHADER, `#version 300 es
-    in vec2 a; void main(){ gl_Position = vec4(a, 0., 1.); }`));
-  gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FRAG));
-  gl.linkProgram(prog);
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
-  gl.useProgram(prog);
+  const vert = sh(gl.VERTEX_SHADER, `#version 300 es
+    layout(location = 0) in vec2 a; void main(){ gl_Position = vec4(a, 0., 1.); }`);
+  const mk = frag => {
+    const p = gl.createProgram();
+    gl.attachShader(p, vert); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, frag)); gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    const cache = {};
+    return { p, u: n => cache[n] ??= gl.getUniformLocation(p, n) };
+  };
+  progs.orb = mk(FRAG); progs.liquid = mk(LIQUID_FRAG); progs.sim = mk(SIM_FRAG);
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-  const loc = gl.getAttribLocation(prog, 'a');
-  gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-  for (const n of ['uRes', 'uTime', 'uLevel', 'uSeg', 'uHand', 'uColA', 'uColB', 'uRip']) U[n] = gl.getUniformLocation(prog, n);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  simOK = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+}
+// (re)create the two wave textures the simulation ping-pongs between
+function initSim() {
+  if (!gl || !simOK) return;
+  const short = 256, a = W / H;
+  simW = Math.round(a >= 1 ? short * a : short); simH = Math.round(a >= 1 ? short : short / a);
+  for (const t of simTex) gl.deleteTexture(t); for (const f of simFbo) gl.deleteFramebuffer(f);
+  simTex = []; simFbo = [];
+  for (let i = 0; i < 2; i++) {
+    const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, simW, simH, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
+                          [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) simOK = false;
+    gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    simTex.push(t); simFbo.push(f);
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 }
 
 let W = 0, H = 0, DPR = 1, GLS = 1;
@@ -271,7 +391,7 @@ function resize() {
   W = innerWidth; H = innerHeight;
   ui.width = W * DPR; ui.height = H * DPR; g.setTransform(DPR, 0, 0, DPR, 0, 0);
   glc.width = Math.round(W * GLS); glc.height = Math.round(H * GLS);
-  gl?.viewport(0, 0, glc.width, glc.height);
+  initSim();
 }
 addEventListener('resize', resize);
 
@@ -284,7 +404,13 @@ const segBuf = new Float32Array(NSEG * 2 * 4), handBuf = new Float32Array(6), ri
 const ripples = []; // {x, y, t0, amp} in shader coords
 let level = 0;
 const toGL = (x, y) => { const m = Math.min(W, H); return [(x - W / 2) / m, -(y - H / 2) / m]; };
+// disturbances waiting to be added to the water: [x, y (0..1, y up), radius, strength]
+const srcBuf = new Float32Array(64), zeroSrc = new Float32Array(64);
+let pending = [];
+function splash(x, y, radius, strength) { if (pending.length < 16) pending.push([x / W, 1 - y / H, radius, strength]); }
 function ripple(x, y, amp = 1) {
+  splash(x, y, 0.035, 0.9 * amp);
+  if (LOOKS[lookIdx].bubble) splash(W / 2, H / 2, 0.07, 0.8 * amp); // Pulse: every note also rings out from the middle
   const [gx, gy] = toGL(x, y);
   ripples.push({ x: gx, y: gy, t0: performance.now(), amp });
   if (ripples.length > 4) ripples.shift();
@@ -311,6 +437,12 @@ function frame(now) {
       const o = (hi * NSEG + i) * 4, pa = toGL(st.pts[a].x, st.pts[a].y), pb = toGL(st.pts[b].x, st.pts[b].y);
       segBuf[o] = pa[0]; segBuf[o + 1] = pa[1]; segBuf[o + 2] = pb[0]; segBuf[o + 3] = pb[1];
     });
+    // moving fingertips drag the water with them
+    if (st.pts && st.vis > 0.5) for (const i of [4, 8, 12, 16, 20]) {
+      const pt = st.pts[i], pv = st.prev?.[i];
+      if (pv) { const sp = Math.hypot(pt.x - pv.x, pt.y - pv.y) / m; if (sp > 0.002) splash(pt.x, pt.y, 0.018, Math.min(sp * 5, 0.35)); }
+    }
+    st.prev = st.pts && st.pts.map(p => ({ x: p.x, y: p.y }));
     handBuf[hi * 3] = Math.max(st.size / m, 0.02);
     handBuf[hi * 3 + 1] = st.pts ? st.vis : 0;
     handBuf[hi * 3 + 2] = 0.55 + (1 - st.dims.space) * 0.9 + (st.down ? 0.35 : 0); // closer / pinching = pushes out further
@@ -318,10 +450,35 @@ function frame(now) {
   ripBuf.fill(0);
   ripples.forEach((r, i) => ripBuf.set([r.x, r.y, (now - r.t0) / 1000, r.amp], i * 4));
 
-  if (prog) {
-    gl.uniform2f(U.uRes, glc.width, glc.height); gl.uniform1f(U.uTime, t); gl.uniform1f(U.uLevel, level);
-    gl.uniform4fv(U.uSeg, segBuf); gl.uniform3fv(U.uHand, handBuf); gl.uniform4fv(U.uRip, ripBuf);
-    gl.uniform3fv(U.uColA, colA); gl.uniform3fv(U.uColB, colB);
+  const look = LOOKS[lookIdx];
+  if (look.liquid && look.drops && Math.random() < look.drops / 60)   // ambient rain keeps the surface alive
+    splash(Math.random() * W, Math.random() * H, 0.02 + Math.random() * 0.02, 0.25 + Math.random() * 0.35);
+  if (progs.orb) {
+    if (look.liquid && simOK) { // advance the water two steps per frame; new disturbances go into the first
+      gl.useProgram(progs.sim.p); gl.viewport(0, 0, simW, simH);
+      gl.uniform2f(progs.sim.u('uTexel'), 1 / simW, 1 / simH); gl.uniform1f(progs.sim.u('uAspect'), simW / simH);
+      gl.uniform1i(progs.sim.u('uPrev'), 0); gl.activeTexture(gl.TEXTURE0);
+      srcBuf.fill(0); pending.forEach((q, i) => srcBuf.set(q, i * 4));
+      for (let step = 0; step < 2; step++) {
+        gl.uniform4fv(progs.sim.u('uSrc[0]'), step ? zeroSrc : srcBuf);
+        gl.bindTexture(gl.TEXTURE_2D, simTex[simCur]);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, simFbo[1 - simCur]);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        simCur = 1 - simCur;
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+    pending = [];
+    const P = look.liquid ? progs.liquid : progs.orb;
+    gl.useProgram(P.p); gl.viewport(0, 0, glc.width, glc.height);
+    gl.uniform2f(P.u('uRes'), glc.width, glc.height); gl.uniform1f(P.u('uTime'), t); gl.uniform1f(P.u('uLevel'), level);
+    gl.uniform4fv(P.u('uSeg[0]'), segBuf); gl.uniform3fv(P.u('uHand[0]'), handBuf);
+    gl.uniform3fv(P.u('uColA'), colA); gl.uniform3fv(P.u('uColB'), colB);
+    if (look.liquid) {
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, simOK ? simTex[simCur] : null);
+      gl.uniform1i(P.u('uSim'), 0); gl.uniform2f(P.u('uSimTexel'), 1 / (simW || 1), 1 / (simH || 1));
+      gl.uniform4f(P.u('uLook'), look.hand, simOK ? look.wave : 0, look.bubble, look.fill);
+    } else gl.uniform4fv(P.u('uRip[0]'), ripBuf);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
   drawUI();
@@ -345,13 +502,14 @@ function drawUI() {
                   ['space', st.dims.space], ['shimmer', st.dims.shimmer], ['pan', (st.dims.pan + 1) / 2]];
     const x0 = hi === 0 ? W - 118 : 10, y0 = H - 150;
     g.font = '10px ui-monospace, Menlo, monospace';
-    g.fillStyle = 'rgba(255,255,255,.6)'; g.fillRect(x0 - 4, y0 - 20, 112, 96);
-    g.fillStyle = '#334'; g.fillText(k + ' hand', x0, y0 - 10);
+    const dark = LOOKS[lookIdx].liquid;
+    g.fillStyle = dark ? 'rgba(0,0,0,.45)' : 'rgba(255,255,255,.6)'; g.fillRect(x0 - 4, y0 - 20, 112, 96);
+    g.fillStyle = dark ? '#b9c6dc' : '#334'; g.fillText(k + ' hand', x0, y0 - 10);
     rows.forEach(([name, v], i) => {
       const y = y0 + 6 + i * 14;
-      g.fillStyle = '#556'; g.fillText(name, x0, y);
-      g.fillStyle = 'rgba(40,40,80,.15)'; g.fillRect(x0 + 48, y - 3, 56, 6);
-      g.fillStyle = '#3060ff'; g.fillRect(x0 + 48, y - 3, 56 * clamp01(v), 6);
+      g.fillStyle = dark ? '#8fa0bb' : '#556'; g.fillText(name, x0, y);
+      g.fillStyle = dark ? 'rgba(255,255,255,.14)' : 'rgba(40,40,80,.15)'; g.fillRect(x0 + 48, y - 3, 56, 6);
+      g.fillStyle = dark ? '#8fb0ff' : '#3060ff'; g.fillRect(x0 + 48, y - 3, 56 * clamp01(v), 6);
     });
   });
 }
@@ -452,7 +610,7 @@ function broadcast(res) {
     fps: Math.round(stat.fps), inf: r(stat.infer), age: stat.age == null ? null : Math.round(stat.age) };
   for (const c of conns) if (c.open) c.send(msg);
 }
-const configMsg = () => ({ t: 'c', s: soundIdx, c: scaleIdx });
+const configMsg = () => ({ t: 'c', s: soundIdx, c: scaleIdx, k: lookIdx });
 function sendConfig() { for (const c of conns) if (c.open) c.send(configMsg()); }
 
 function initViewNet() {
@@ -488,7 +646,7 @@ function onHubData(d) {
       landmarks: d.l.map(a => { const pts = []; for (let i = 0; i < a.length; i += 2) pts.push({ x: a[i], y: a[i + 1] }); return pts; }),
       handedness: d.h.map(n => [{ categoryName: n }]),
     }, d.vw, d.vh);
-  } else if (d.t === 'c') { setSound(d.s); setScale(d.c); }
+  } else if (d.t === 'c') { setSound(d.s); setScale(d.c); if (d.k != null) setLook(d.k); }
   else if (d.t === 'q') net.rtt = ema(net.rtt, performance.now() - d.ts, 0.3);
 }
 
@@ -632,6 +790,13 @@ function setScale(i) {
 // on the phone these buttons also drive every connected screen
 $('soundBtn').onclick = () => { setSound(soundIdx + 1); sendConfig(); };
 $('scaleBtn').onclick = () => { setScale(scaleIdx + 1); sendConfig(); };
+function setLook(i) {
+  lookIdx = i % LOOKS.length;
+  $('lookBtn').textContent = 'Look: ' + LOOKS[lookIdx].name;
+  document.body.classList.toggle('dark', LOOKS[lookIdx].liquid);
+}
+$('lookBtn').onclick = () => { setLook(lookIdx + 1); sendConfig(); };
+setLook(lookIdx);
 $('statsBtn').onclick = () => {
   showStats = !showStats;
   $('statsBtn').textContent = 'Stats: ' + (showStats ? 'on' : 'off');
@@ -639,20 +804,24 @@ $('statsBtn').onclick = () => {
 };
 
 // tap the screen = play directly (touch-latency baseline)
+// touching the screen disturbs the surface everywhere; where this device makes sound it also plays a note
+let dragging = false;
 ui.addEventListener('pointerdown', e => {
+  dragging = true;
+  ripple(e.clientX, e.clientY);
   if (!tapVoice) return;
-  if (ctx.state !== 'running') ctx.resume(); // browsers can suspend audio; any tap brings it back
   tap.down = true; tap.idx = noteIndexAt(e.clientY / H, null);
   tapVoice.on(notes[tap.idx]);
-  ripple(e.clientX, e.clientY);
 });
 ui.addEventListener('pointermove', e => {
+  if (!dragging) return;
+  splash(e.clientX, e.clientY, 0.02, 0.25);
   if (!tap.down) return;
   const idx = noteIndexAt(e.clientY / H, tap.idx);
-  if (idx !== tap.idx) { tap.idx = idx; tapVoice.move(notes[idx]); ripple(e.clientX, e.clientY, 0.6); }
+  if (idx !== tap.idx) { tap.idx = idx; tapVoice.move(notes[idx]); }
 });
 for (const ev of ['pointerup', 'pointercancel', 'pointerleave'])
-  ui.addEventListener(ev, () => { if (tap.down) { tap.down = false; tapVoice.off(); } });
+  ui.addEventListener(ev, () => { dragging = false; if (tap.down) { tap.down = false; tapVoice.off(); } });
 
 try { initGL(); } catch (e) { console.error(e); $('msg').textContent = 'Graphics error: ' + e.message; }
 resize();
