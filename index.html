@@ -812,24 +812,49 @@ async function start(chosen) {
 // first key press, remote button, click or touch (whenever it comes) unlocks the sound.
 function unlockAudio() { if (ctx && ctx.state !== 'running') ctx.resume().catch(() => {}); }
 for (const ev of ['keydown', 'pointerdown', 'touchstart', 'click']) addEventListener(ev, unlockAudio, true);
-// Stand-in hands for the demo role: two open hands drifting around, pinching now and then to play notes.
+// Demo role: no camera. Each finger on the screen (up to two) becomes a pinching hand at that spot, so
+// touch plays it like the real thing: height = pitch, left/right = pan. Left alone for a few seconds, two
+// stand-in hands drift around and play by themselves.
+const demoTouches = new Map(); // pointerId -> { x, y, slot }
 function startDemo() {
   const base = [[.5,.80],[.42,.76],[.36,.70],[.33,.64],[.335,.585],[.43,.60],[.40,.50],[.37,.56],[.345,.60],
     [.49,.58],[.49,.46],[.49,.39],[.49,.33],[.54,.60],[.56,.49],[.57,.43],[.58,.37],[.59,.63],[.62,.55],[.64,.50],[.655,.45]];
-  const hand = (cx, cy, sc, flip, pinch) => {
-    const pts = base.map(([x, y]) => ({ x: cx + (x - .5) * sc * flip, y: cy + (y - .6) * sc }));
+  // a hand in screen pixels whose pinch point (thumb tip / index tip) sits at px, py
+  const hand = (px, py, size, flip, pinch) => {
+    const pts = base.map(([x, y]) => ({ x: (x - .5) * size * flip, y: (y - .6) * size }));
     pts[4] = { x: lerp(pts[4].x, pts[8].x, pinch), y: lerp(pts[4].y, pts[8].y, pinch) };
-    return pts;
+    const ox = px - (pts[4].x + pts[8].x) / 2, oy = py - (pts[4].y + pts[8].y) / 2;
+    return pts.map(p => ({ x: 1 - (p.x + ox) / W, y: (p.y + oy) / H })); // processResults mirrors x back
   };
+  let lastTouch = -1e9;
+  const tick = () => {
+    const now = performance.now(), t = now / 1000, m = Math.min(W, H);
+    const landmarks = [], handedness = [];
+    if (demoTouches.size || now - lastTouch < 5000) {
+      for (const f of demoTouches.values()) {
+        landmarks.push(hand(f.x, f.y, m * 0.9, f.slot ? 1 : -1, 1));
+        handedness.push([{ categoryName: f.slot ? 'Right' : 'Left' }]);
+      }
+    } else {
+      const pin = ph => clamp01(Math.sin(t * 0.9 + ph) * 3 + 0.5);
+      landmarks.push(hand(W * (0.66 + 0.1 * Math.cos(t * 0.43)), H * (0.5 + 0.22 * Math.cos(t * 0.61)), m * 0.5, -1, pin(0)),
+                     hand(W * (0.33 + 0.12 * Math.sin(t * 0.5)), H * (0.5 + 0.2 * Math.sin(t * 0.37)), m * 0.42, 1, pin(2.4)));
+      handedness.push([{ categoryName: 'Left' }], [{ categoryName: 'Right' }]);
+    }
+    processResults({ landmarks, handedness }, W, H);
+  };
+  ui.addEventListener('pointerdown', e => {
+    if (demoTouches.size >= 2) return;
+    const taken = [...demoTouches.values()].map(f => f.slot);
+    demoTouches.set(e.pointerId, { x: e.clientX, y: e.clientY, slot: taken.includes(0) ? 1 : 0 });
+    try { ui.setPointerCapture(e.pointerId); } catch (err) {}
+    tick();
+  });
+  ui.addEventListener('pointermove', e => { const f = demoTouches.get(e.pointerId); if (f) { f.x = e.clientX; f.y = e.clientY; tick(); } });
+  for (const ev of ['pointerup', 'pointercancel'])
+    ui.addEventListener(ev, e => { if (demoTouches.delete(e.pointerId)) lastTouch = performance.now(); });
   $('statsBtn').click(); // previews start clean
-  setInterval(() => {
-    const t = performance.now() / 1000, pin = ph => clamp01(Math.sin(t * 0.9 + ph) * 3 + 0.5);
-    processResults({
-      landmarks: [hand(0.33 + 0.12 * Math.sin(t * 0.5), 0.5 + 0.22 * Math.sin(t * 0.37), 0.5, 1, pin(0)),
-                  hand(0.68 + 0.1 * Math.cos(t * 0.43), 0.5 + 0.2 * Math.cos(t * 0.61), 0.42, -1, pin(2.4))],
-      handedness: [[{ categoryName: 'Left' }], [{ categoryName: 'Right' }]],
-    }, 4, 3);
-  }, 33);
+  setInterval(tick, 16);
 }
 function keepAwake() { navigator.wakeLock?.request('screen').catch(() => {}); }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && role) keepAwake(); });
@@ -874,6 +899,7 @@ $('statsBtn').onclick = () => {
 // touching the screen disturbs the surface everywhere; where this device makes sound it also plays a note
 let dragging = false;
 ui.addEventListener('pointerdown', e => {
+  if (role === 'demo') return; // there, touches act as hands instead (see startDemo)
   dragging = true;
   ripple(e.clientX, e.clientY);
   if (!tapVoice) return;
