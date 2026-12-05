@@ -67,7 +67,9 @@ const video = $('video'), glc = $('gl'), ui = $('ui'), g = ui.getContext('2d'), 
 // role: 'solo' (camera, visuals and sound on one device), 'cam' (phone: tracks hands, sends them),
 // 'view' (screen: receives hands, draws and plays). cam and view pair up through a shared room code.
 const Q = new URLSearchParams(location.search);
-let role = ['solo', 'cam', 'view'].includes(Q.get('role')) ? Q.get('role') : null;
+// 'demo' needs no camera or network: animated stand-in hands drive the visuals, for previewing the looks.
+const wantRole = window.FORCE_ROLE || Q.get('role');
+let role = ['solo', 'cam', 'view', 'demo'].includes(wantRole) ? wantRole : null;
 const ROOM = (Q.get('room') || 'node').toLowerCase().replace(/[^a-z0-9-]/g, '') || 'node';
 const HUB_ID = `handmusic-${ROOM}-cam`;
 const linkFor = r => `${location.origin}${location.pathname}?role=${r}&room=${ROOM}`;
@@ -771,7 +773,7 @@ async function start(chosen) {
   btns.forEach(b => b.disabled = true);
   try {
     role = chosen;
-    history.replaceState(null, '', `?role=${role}&room=${ROOM}${Q.get('peer') ? '&peer=' + Q.get('peer') : ''}`);
+    try { history.replaceState(null, '', `?role=${role}&room=${ROOM}${Q.get('peer') ? '&peer=' + Q.get('peer') : ''}`); } catch (e) {}
     resize();
     if (role !== 'cam' && !ctx) { // sound lives on the screen; audio must be created inside the tap for iOS
       initAudio();
@@ -780,7 +782,7 @@ async function start(chosen) {
       hands.Left.voice = new Voice(); hands.Right.voice = new Voice(); tapVoice = new Voice();
       tapVoice.shape({ bright: 0.7, space: 0.6, shimmer: 0.1, pan: 0 });
     }
-    if (role !== 'view') {
+    if (role === 'solo' || role === 'cam') {
       msg.textContent = 'Requesting camera…';
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera needs HTTPS (or localhost).');
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -791,13 +793,14 @@ async function start(chosen) {
       msg.textContent = 'Loading hand model (~8 MB)…';
       await createLandmarker();
     }
-    if (role !== 'solo') {
+    if (role === 'cam' || role === 'view') {
       msg.textContent = 'Connecting…';
       await loadPeerJS();
       role === 'cam' ? initCamNet() : initViewNet();
     }
     $('start').classList.add('hidden');
-    if (role !== 'view') schedule();
+    if (role === 'solo' || role === 'cam') schedule();
+    if (role === 'demo') startDemo();
     keepAwake();
   } catch (e) {
     console.error(e);
@@ -809,6 +812,25 @@ async function start(chosen) {
 // first key press, remote button, click or touch (whenever it comes) unlocks the sound.
 function unlockAudio() { if (ctx && ctx.state !== 'running') ctx.resume().catch(() => {}); }
 for (const ev of ['keydown', 'pointerdown', 'touchstart', 'click']) addEventListener(ev, unlockAudio, true);
+// Stand-in hands for the demo role: two open hands drifting around, pinching now and then to play notes.
+function startDemo() {
+  const base = [[.5,.80],[.42,.76],[.36,.70],[.33,.64],[.335,.585],[.43,.60],[.40,.50],[.37,.56],[.345,.60],
+    [.49,.58],[.49,.46],[.49,.39],[.49,.33],[.54,.60],[.56,.49],[.57,.43],[.58,.37],[.59,.63],[.62,.55],[.64,.50],[.655,.45]];
+  const hand = (cx, cy, sc, flip, pinch) => {
+    const pts = base.map(([x, y]) => ({ x: cx + (x - .5) * sc * flip, y: cy + (y - .6) * sc }));
+    pts[4] = { x: lerp(pts[4].x, pts[8].x, pinch), y: lerp(pts[4].y, pts[8].y, pinch) };
+    return pts;
+  };
+  $('statsBtn').click(); // previews start clean
+  setInterval(() => {
+    const t = performance.now() / 1000, pin = ph => clamp01(Math.sin(t * 0.9 + ph) * 3 + 0.5);
+    processResults({
+      landmarks: [hand(0.33 + 0.12 * Math.sin(t * 0.5), 0.5 + 0.22 * Math.sin(t * 0.37), 0.5, 1, pin(0)),
+                  hand(0.68 + 0.1 * Math.cos(t * 0.43), 0.5 + 0.2 * Math.cos(t * 0.61), 0.42, -1, pin(2.4))],
+      handedness: [[{ categoryName: 'Left' }], [{ categoryName: 'Right' }]],
+    }, 4, 3);
+  }, 33);
+}
 function keepAwake() { navigator.wakeLock?.request('screen').catch(() => {}); }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && role) keepAwake(); });
 document.querySelectorAll('.go').forEach(b => {
@@ -816,7 +838,7 @@ document.querySelectorAll('.go').forEach(b => {
   b.onclick = () => start(b.dataset.role);
 });
 $('room').textContent = 'Room: ' + ROOM;
-if (role === 'view') start('view'); // a screen link starts by itself: nobody can tap a TV
+if (role === 'view' || role === 'demo') setTimeout(() => start(role), 0); // these start by themselves: nobody can tap a TV
 
 // ---------- controls ----------
 function setSound(i) {
