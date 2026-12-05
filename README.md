@@ -11,6 +11,12 @@ Hand-tracked live music. Current state: a single-page latency demo.
 - Tap the screen to play directly, as a touch-latency baseline.
 - The top-left readout shows camera fps, inference time, frame age and audio output latency.
 
+### Looks
+
+The **Look** button cycles the visual design (and syncs it to every connected screen); `&look=water` etc. picks one
+in the link. Glass, Water and Pulse light a simulated water surface with glassy reflections; Caustics is sunlight
+off pool water; Orb is the original light design. Touching or dragging on any screen disturbs the surface.
+
 ### Phone as camera, separate screen
 
 Open the same page on two devices with the same room code:
