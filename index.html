@@ -100,6 +100,10 @@ const PINCH_ON = 0.30, PINCH_OFF = 0.45; // thumb–index distance / palm size
 //   hand: how strongly the hand shape itself bulges   wave: water-wave gain   bubble: central lens
 //   fill: milky white body inside the hand            drops: ambient raindrops per second
 const LOOKS = [
+  // Sonic: clean rings keep travelling out from the middle, their height following the sound as it was when
+  // they left; they bend a white light seen through them. Hands send out their own rings, which cross and
+  // distort the main ones (rings, orb, refr).
+  { name: 'Sonic', liquid: true, hand: 0.5, wave: 0.35, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3 },
   { name: 'Glass', liquid: true, hand: 1.0, wave: 1.0, bubble: 0, fill: 0.2, drops: 0.3 },
   { name: 'Water', liquid: true, hand: 0.3, wave: 1.7, bubble: 0, fill: 0, drops: 2.2 },
   { name: 'Pulse', liquid: true, hand: 1.0, wave: 1.2, bubble: 1, fill: 1, drops: 0 },
@@ -268,8 +272,9 @@ void main() {
 // which makes disturbances travel outwards as waves; uSrc adds new disturbances (fingers, notes, drops).
 const SIM_FRAG = `#version 300 es
 precision highp float;
-uniform sampler2D uPrev; uniform vec2 uTexel; uniform float uAspect;
+uniform sampler2D uPrev; uniform vec2 uTexel; uniform float uAspect, uDamp;
 uniform vec4 uSrc[16];          // x, y (0..1), radius, strength
+uniform vec3 uObs[14];          // x, y, radius: things standing in the water (fingertips, palms)
 out vec4 o;
 void main() {
   vec2 uv = gl_FragCoord.xy * uTexel;
@@ -278,7 +283,13 @@ void main() {
   float avg = (texture(uPrev, uv + vec2(uTexel.x, 0.)).r + texture(uPrev, uv - vec2(uTexel.x, 0.)).r +
                texture(uPrev, uv + vec2(0., uTexel.y)).r + texture(uPrev, uv - vec2(0., uTexel.y)).r) * 0.25;
   v += (avg - h) * 1.5;
-  v *= 0.993; h += v; h *= 0.998;
+  float edge = min(min(uv.x, 1. - uv.x), min(uv.y, 1. - uv.y));
+  v *= uDamp * mix(0.9, 1., smoothstep(0., 0.06, edge));   // waves die out at the screen edge instead of bouncing back
+  h += v; h *= 0.998;
+  for (int i = 0; i < 14; i++) {  // the water is pinned flat under an obstacle, so waves bounce off and bend around it
+    vec3 ob = uObs[i];
+    if (ob.z > 0.) { float k = smoothstep(ob.z * 0.6, ob.z, length((uv - ob.xy) * vec2(uAspect, 1.))); h *= k; v *= k; }
+  }
   for (int i = 0; i < 16; i++) {
     vec4 q = uSrc[i];
     if (q.w != 0.) { vec2 d = (uv - q.xy) * vec2(uAspect, 1.); h += q.w * exp(-dot(d, d) / (q.z * q.z)); }
@@ -293,6 +304,11 @@ uniform vec3 uHand[2];
 uniform vec3 uColA, uColB;
 uniform sampler2D uSim; uniform vec2 uSimTexel;
 uniform vec4 uLook;             // hand, wave, bubble, fill
+uniform vec2 uSonic;            // central light amount, how far the waves bend what is seen through them
+uniform float uRings;           // amount of travelling rings
+uniform float uHist[32];        // recent loudness, newest first, 12 samples a second
+uniform vec3 uHP[2];            // each hand's pinch point and how strongly it radiates
+uniform vec4 uRip[4];           // one-off rings from notes: x, y, age, amplitude
 out vec4 o;
 float sdSeg(vec2 p, vec2 a, vec2 b) {
   vec2 pa = p - a, ba = b - a;
@@ -323,6 +339,23 @@ void main() {
   float A = (h0 * uHand[0].z + h1 * uHand[1].z) * uLook.x;
   float R = 0.15 + 0.12 * uLevel;
   A += uLook.z * 0.9 * (1. - smoothstep(0., R, length(p)));
+  if (uRings > 0.) {
+    // main rings: a ring at distance r left the middle r / 0.45 seconds ago and carries that moment's loudness
+    float r = length(p);
+    float fi = min(r / 0.45 * 12., 30.);
+    float loud = mix(uHist[int(fi)], uHist[int(fi) + 1], fract(fi));
+    float W_ = (0.22 + loud) * exp(-r * 1.1) * smoothstep(0.0, 0.08, r) * sin(r * 30. - uTime * 6. + hm * 2.5);
+    // each hand radiates too; where the two sets of rings cross they reshape each other
+    for (int k = 0; k < 2; k++) {
+      float d = length(p - uHP[k].xy);
+      W_ += uHP[k].z * exp(-d * 3.2) * smoothstep(0.0, 0.05, d) * sin(d * 30. - uTime * 6.);
+    }
+    for (int i = 0; i < 4; i++) {
+      float d = length(p - uRip[i].xy) - uRip[i].z * 0.5;
+      W_ += sin(d * 30.) * exp(-uRip[i].z * 1.6) * smoothstep(0.25, 0., abs(d)) * uRip[i].w * 0.6;
+    }
+    A += W_ * uRings * 0.22;
+  }
   vec2 gA = vec2(dFdx(A), dFdy(A)) * m;
   // simulated waves
   vec2 gS = vec2(texture(uSim, uv + vec2(uSimTexel.x, 0.)).r - texture(uSim, uv - vec2(uSimTexel.x, 0.)).r,
@@ -338,8 +371,14 @@ void main() {
   // milky body inside the hand, with the same colour split along its outline
   vec2 gm = vec2(dFdx(hm), dFdy(hm)) * m;
   float off = dot(gm, vec2(0.012, 0.006));
-  vec3 body = smoothstep(0.55, 0.9, vec3(hm + off, hm, hm - off));
+  // looking through the waves shifts everything by the surface slope, a little differently per colour
+  vec3 kk = vec3(0.82, 1.0, 1.18) * uSonic.y;
+  vec3 body = smoothstep(0.55, 0.9, hm + vec3(off, 0., -off) + vec3(dot(gm, g * kk.r), dot(gm, g * kk.g), dot(gm, g * kk.b)));
   col = mix(col, vec3(0.9, 0.94, 1.) * (0.7 + 0.5 * col), body * uLook.w * 0.85);
+  // the white light in the middle, seen through the waves
+  float Ro = 0.12 + 0.08 * uLevel;
+  vec3 orb = smoothstep(Ro, Ro * 0.65, vec3(length(p + g * kk.r), length(p + g * kk.g), length(p + g * kk.b)));
+  col = max(col, orb * 0.97 * uSonic.x);
   // faint glow under the surface so it never goes completely dead
   col += vec3(0.015, 0.03, 0.08) * hm * uLook.x;
   col *= 1. - 0.35 * smoothstep(0.3, 1.1, length(p));
@@ -453,12 +492,15 @@ const ripples = []; // {x, y, t0, amp} in shader coords
 let level = 0;
 const toGL = (x, y) => { const m = Math.min(W, H); return [(x - W / 2) / m, -(y - H / 2) / m]; };
 // disturbances waiting to be added to the water: [x, y (0..1, y up), radius, strength]
-const srcBuf = new Float32Array(64), zeroSrc = new Float32Array(64);
-let pending = [];
+const srcBuf = new Float32Array(64), zeroSrc = new Float32Array(64), obsBuf = new Float32Array(42);
+let pending = [], emitPhase = 0;
+const hist = new Float32Array(32), hpBuf = new Float32Array(6);
+let histAcc = 0, histLast = 0;
 function splash(x, y, radius, strength) { if (pending.length < 16) pending.push([x / W, 1 - y / H, radius, strength]); }
 function ripple(x, y, amp = 1) {
-  splash(x, y, 0.035, 0.9 * amp);
-  if (LOOKS[lookIdx].bubble) splash(W / 2, H / 2, 0.07, 0.8 * amp); // Pulse: every note also rings out from the middle
+  splash(x, y, 0.035, (LOOKS[lookIdx].emit ? 0.4 : 0.9) * amp);
+  if (LOOKS[lookIdx].bubble) splash(W / 2, H / 2, 0.07, 0.8 * amp);
+  if (LOOKS[lookIdx].emit) splash(W / 2, H / 2, 0.07, 0.35 * amp); // Pulse: every note also rings out from the middle
   const [gx, gy] = toGL(x, y);
   ripples.push({ x: gx, y: gy, t0: performance.now(), amp });
   if (ripples.length > 4) ripples.shift();
@@ -488,7 +530,7 @@ function frame(now) {
     // moving fingertips drag the water with them
     if (st.pts && st.vis > 0.5) for (const i of [4, 8, 12, 16, 20]) {
       const pt = st.pts[i], pv = st.prev?.[i];
-      if (pv) { const sp = Math.hypot(pt.x - pv.x, pt.y - pv.y) / m; if (sp > 0.002) splash(pt.x, pt.y, 0.018, Math.min(sp * 5, 0.35)); }
+      if (pv) { const sp = Math.hypot(pt.x - pv.x, pt.y - pv.y) / m; if (sp > 0.002) splash(pt.x, pt.y, 0.018, Math.min(sp * 5, 0.35) * (LOOKS[lookIdx].emit ? 0.4 : 1)); }
     }
     st.prev = st.pts && st.pts.map(p => ({ x: p.x, y: p.y }));
     handBuf[hi * 3] = Math.max(st.size / m, 0.02);
@@ -499,6 +541,27 @@ function frame(now) {
   ripples.forEach((r, i) => ripBuf.set([r.x, r.y, (now - r.t0) / 1000, r.amp], i * 4));
 
   const look = LOOKS[lookIdx];
+  // loudness history for the rings, sampled 12 times a second
+  for (histAcc += Math.min(now - histLast, 500), histLast = now; histAcc >= 1000 / 12; histAcc -= 1000 / 12) {
+    hist.copyWithin(1, 0); hist[0] = level;
+  }
+  HAND_KEYS.forEach((k, hi) => {
+    const st = hands[k], [gx, gy] = toGL(st.x, st.y);
+    hpBuf.set([gx, gy, st.pts ? st.vis * (st.down ? 0.9 : 0.3) : 0], hi * 3);
+  });
+  obsBuf.fill(0);
+  if (look.obstacles) {
+    let n = 0;
+    const add = (x, y, rPx) => { if (n < 14) obsBuf.set([x / W, 1 - y / H, rPx / H], n++ * 3); };
+    for (const k of HAND_KEYS) {
+      const st = hands[k]; if (!st.pts || st.vis < 0.5) continue;
+      add((st.pts[0].x + st.pts[9].x) / 2, (st.pts[0].y + st.pts[9].y) / 2, st.size * 0.5);
+      for (const i of [4, 8, 12, 16, 20]) add(st.pts[i].x, st.pts[i].y, st.size * 0.16);
+    }
+  }
+  if (look.emit) // a steady pulse in the middle sends rings outwards; louder sound, taller waves
+    pending.unshift([0.5, 0.5, 0.035, (0.035 + 0.2 * level) * Math.sin(emitPhase += 0.24)]); // phase counts frames, like the water does
+  if (pending.length > 16) pending.length = 16;
   if (look.liquid && look.drops && Math.random() < look.drops / 60)   // ambient rain keeps the surface alive
     splash(Math.random() * W, Math.random() * H, 0.02 + Math.random() * 0.02, 0.25 + Math.random() * 0.35);
   if (progs.orb) {
@@ -506,6 +569,7 @@ function frame(now) {
       gl.useProgram(progs.sim.p); gl.viewport(0, 0, simW, simH);
       gl.uniform2f(progs.sim.u('uTexel'), 1 / simW, 1 / simH); gl.uniform1f(progs.sim.u('uAspect'), simW / simH);
       gl.uniform1i(progs.sim.u('uPrev'), 0); gl.activeTexture(gl.TEXTURE0);
+      gl.uniform3fv(progs.sim.u('uObs[0]'), obsBuf); gl.uniform1f(progs.sim.u('uDamp'), look.damp || 0.993);
       srcBuf.fill(0); pending.forEach((q, i) => srcBuf.set(q, i * 4));
       for (let step = 0; step < 2; step++) {
         gl.uniform4fv(progs.sim.u('uSrc[0]'), step ? zeroSrc : srcBuf);
@@ -525,7 +589,12 @@ function frame(now) {
     if (look.liquid) {
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, simOK ? simTex[simCur] : null);
       gl.uniform1i(P.u('uSim'), 0); gl.uniform2f(P.u('uSimTexel'), 1 / (simW || 1), 1 / (simH || 1));
-      if (!look.prog) gl.uniform4f(P.u('uLook'), look.hand, simOK ? look.wave : 0, look.bubble, look.fill);
+      if (!look.prog) {
+        gl.uniform4f(P.u('uLook'), look.hand, simOK ? look.wave : 0, look.bubble, look.fill);
+        gl.uniform2f(P.u('uSonic'), look.orb || 0, look.refr || 0);
+        gl.uniform1f(P.u('uRings'), look.rings || 0);
+        gl.uniform1fv(P.u('uHist[0]'), hist); gl.uniform3fv(P.u('uHP[0]'), hpBuf); gl.uniform4fv(P.u('uRip[0]'), ripBuf);
+      }
     } else gl.uniform4fv(P.u('uRip[0]'), ripBuf);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }

@@ -14,7 +14,8 @@ Hand-tracked live music. Current state: a single-page latency demo.
 ### Looks
 
 The **Look** button cycles the visual design (and syncs it to every connected screen); `&look=water` etc. picks one
-in the link. Glass, Water and Pulse light a simulated water surface with glassy reflections; Caustics is sunlight
+in the link. Sonic sends clean rings out from the middle that follow the sound and that hands distort; Glass, Water
+and Pulse light a simulated water surface with glassy reflections; Caustics is sunlight
 off pool water; Orb is the original light design. Touching or dragging on any screen disturbs the surface.
 
 ### Phone as camera, separate screen
