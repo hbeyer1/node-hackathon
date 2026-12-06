@@ -115,6 +115,9 @@ The devices talk directly over WebRTC (PeerJS), using PeerJS's public server onl
 there is no backend to deploy. Because that pairing and the direct link can fail on mobile data, `&relay=1` on both links
 (or `net.relay` in `config.js`) also sends every frame through public MQTT relays; the screen takes whichever
 copy arrives first. It is off by default. `&peer=host:port` points everything at a self-hosted PeerJS server instead.
+`&stats=0` starts with the stats hidden; `&ui=0` also hides the buttons and all labels, for a screen nobody can
+tap.
+
 Without a `role` the page offers all modes, including everything on one device (`?role=solo`).
 
 It is one static page plus `config.js` (MoveNet via TensorFlow.js + Web Audio + a WebGL shader) plus the model files in `models/`
