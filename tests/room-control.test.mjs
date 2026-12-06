@@ -4,12 +4,12 @@ import { controlChannel, RoomHost, RoomRemote, validPatch } from '../room-contro
 import { SoftSubBass } from '../room-sound.js';
 
 const state = () => ({ looks: ['Sonic', 'Water'], sounds: ['Room', 'Piano'], look: 0, sound: 0,
-  bassOn: true, pianoOn: true, bassVolume: 100 });
+  bassOn: true, bassVolume: 100 });
 const channel = () => ({ sent: [], send(message) { this.sent.push(structuredClone(message)); }, close() {} });
 
 test('settings are allowlisted, bounded, and reject malformed values', () => {
   assert.deepEqual(validPatch({ bassVolume: 500, look: 1, sound: -1, pianoOn: false, bassOn: 'no', admin: true }, state()),
-    { bassVolume: 100, look: 1, pianoOn: false });
+    { bassVolume: 100, look: 1 });
   assert.deepEqual(validPatch({ bassVolume: NaN, look: 0.5, sound: Infinity }, state()), {});
   assert.deepEqual(validPatch(null, state()), {});
 });

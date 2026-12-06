@@ -34,7 +34,7 @@
   body.dark #hud, body.dark #hint { background: rgba(0,0,0,.45); color: #b9c6dc; }
   body.dark #bar button { color: #dfe6f2; background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.2); }
   body.cam #lookBtn, body.cam #debugBtn { display: none; }
-  body.cam #bassBtn, body.cam #pianoBtn { display: none; }
+  body.cam #bassBtn { display: none; }
   #bar { flex-wrap: wrap; padding: 0 8px; }
   #remotePanel { position: fixed; bottom: 74px; left: 50%; transform: translateX(-50%); z-index: 4;
     width: min(350px, calc(100vw - 48px)); padding: 20px; background: #f7f8fc; color: #223; border-radius: 18px;
@@ -54,7 +54,6 @@
 <div id="bar">
   <button id="soundBtn">Sound: Room</button>
   <button id="bassBtn" aria-pressed="true">Bass: on</button>
-  <button id="pianoBtn" aria-pressed="true">Keys: Piano chords</button>
   <button id="lookBtn">Look: Sonic</button>
   <button id="remoteBtn" aria-expanded="false">Phone remote</button>
   <button id="statsBtn">Stats: on</button>
@@ -100,7 +99,7 @@ const CAM_NAMES = (Q.get('cams') || 'front').split(',').map(clean).filter(Boolea
 const hubId = name => `handmusic-${ROOM}-${name}`;
 const linkFor = (r, extra = '') => `${location.origin}${location.pathname}?role=${r}&room=${ROOM}${extra}`;
 const num = (k, d) => { const v = parseFloat(Q.get(k)); return Number.isFinite(v) ? v : d; };
-let bassOn = !!num('bass', +CFG.subBass.on), pianoOn = !!num('piano', +CFG.piano.on);
+let bassOn = !!num('bass', +CFG.subBass.on);
 let bassVolume = Math.max(0, Math.min(100, num('bassVolume', 100))), roomControl;
 const clamp01 = v => Math.max(0, Math.min(1, v));
 const lerp = (a, b, k) => a + (b - a) * k;
@@ -254,7 +253,6 @@ const INST = {
   flute:   { range: [67, 91], parts: [['sine', 1, 0, 1], ['sine', 2, 0, .2], ['triangle', 1, 0, .15]], gain: .2,
              cutoff: 6000, vib: 8, glide: .03, breath: .35 },
   harp:    { range: [55, 86], pluck: pluckHarp },
-  celesta: { range: [72, 96], pluck: pluckCelesta },
   piano:   { range: [55, 79], pluck: pluckPianoChord },
 };
 const lower = (inst, semis) => ({ ...inst, range: [inst.range[0] - semis, inst.range[1] - semis] });
@@ -264,8 +262,7 @@ const ZONES = [
   { name: 'Strings', Right: INST.violin, Left: INST.cello },
   { name: 'Flute', Right: INST.flute, Left: lower(INST.flute, 12) },
   { name: 'Harp', Right: INST.harp, Left: lower(INST.harp, 15) },
-  { name: pianoOn ? 'Piano' : 'Celesta', Right: pianoOn ? INST.piano : INST.celesta,
-    Left: lower(pianoOn ? INST.piano : INST.celesta, 12) },
+  { name: 'Piano', Right: INST.piano, Left: lower(INST.piano, 12) },
 ];
 const BLEND = 0.5;
 const smoothstep = t => { t = clamp01(t); return t * t * (3 - 2 * t); };
@@ -472,22 +469,6 @@ function pluckHarp(f, dest, vel) {
     if (i === 0) o.onended = () => gn.disconnect();
   });
 }
-function pluckCelesta(f, dest, vel) {
-  const t = ctx.currentTime, gn = ctx.createGain();
-  gn.gain.setValueAtTime(0, t); gn.gain.linearRampToValueAtTime(0.18 * vel, t + 0.003); gn.gain.setTargetAtTime(0, t + 0.003, 0.6);
-  gn.connect(dest);
-  // FM bell: a modulator at 4× the pitch whose strength fades fast = bright strike, pure tail
-  const car = ctx.createOscillator(), mod = ctx.createOscillator(), idx = ctx.createGain();
-  car.frequency.value = f; mod.frequency.value = f * 4;
-  idx.gain.setValueAtTime(f * 2.5, t); idx.gain.setTargetAtTime(0, t, 0.15);
-  mod.connect(idx); idx.connect(car.frequency);
-  const oct = ctx.createOscillator(), octG = ctx.createGain();
-  oct.frequency.value = f * 2; octG.gain.value = 0.12;
-  car.connect(gn); oct.connect(octG); octG.connect(gn);
-  [car, mod, oct].forEach(o => { o.start(t); o.stop(t + 3.5); });
-  car.onended = () => gn.disconnect();
-}
-
 // Four soft notes from the current harmony, lightly spread like a hand on keys.
 // Limit density per arm/player, not globally, so people can still play together.
 const pianoLast = new WeakMap();
@@ -1711,7 +1692,7 @@ function onHubData(name, d) {
 // ---------- latency stats ----------
 // Shown at the top of every readout: the page's version and config.js's. If they differ, or are older than
 // expected, the browser is still holding an old copy.
-const BUILD = 22, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
+const BUILD = 23, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
 const stat = { fps: 0, infer: 0, age: null, frames: 0, t0: performance.now(), delegate: '-', lens: LENS };
 const ema = (old, v, k = 0.1) => old ? old + (v - old) * k : v;
 function updateHud() {
@@ -2004,19 +1985,8 @@ function setBass(on) {
   $('bassBtn').textContent = 'Bass: ' + (on ? 'on' : 'off');
   $('bassBtn').setAttribute('aria-pressed', on);
 }
-function setPiano(on) {
-  pianoOn = on;
-  const instrument = on ? INST.piano : INST.celesta, zone = ZONES[3];
-  zone.name = on ? 'Piano' : 'Celesta'; zone.Right = instrument; zone.Left = lower(instrument, 12);
-  SOUND_MODES[4] = zone.name;
-  for (const p of players) for (const voice of Object.values(p.voices)) voice.parts[3].note = null;
-  $('pianoBtn').textContent = 'Keys: ' + (on ? 'Piano chords' : 'Celesta');
-  $('pianoBtn').setAttribute('aria-pressed', on);
-  setSound(soundMode);
-}
 $('bassBtn').onclick = () => { setBass(!bassOn); roomControl?.changed(); };
-$('pianoBtn').onclick = () => { setPiano(!pianoOn); roomControl?.changed(); };
-setBass(bassOn); setPiano(pianoOn);
+setBass(bassOn); setSound(soundMode);
 const requestedSound = (Q.get('sound') || '').toLowerCase();
 const requestedMode = SOUND_MODES.findIndex(name => name.toLowerCase() === requestedSound);
 if (requestedMode >= 0) setSound(requestedMode);
@@ -2030,11 +2000,10 @@ $('lookBtn').onclick = () => { setLook(lookIdx + 1); roomControl?.changed(); };
 setLook(lookIdx);
 function roomSettings() {
   return { look: lookIdx, looks: LOOKS.map(look => look.name), sound: soundMode, sounds: SOUND_MODES,
-    bassOn, pianoOn, bassVolume };
+    bassOn, bassVolume };
 }
 function applyRoomSettings(patch) {
   if ('look' in patch) setLook(patch.look);
-  if ('pianoOn' in patch) setPiano(patch.pianoOn);
   if ('sound' in patch) setSound(patch.sound);
   if ('bassOn' in patch) setBass(patch.bassOn);
   if ('bassVolume' in patch) {
