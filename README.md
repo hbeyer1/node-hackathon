@@ -10,6 +10,7 @@ the visual looks below. Links, relative to wherever the page is hosted:
 - Everything on one device: `?role=solo`
 - No camera, a stand-in figure plays (touch takes over): `?role=demo`
 - Try the new piano chords without a camera: `?role=demo&sound=piano&stats=0`
+- Try Synth Flute without a camera: `?role=demo&sound=synth%20flute`
 - Phone remote (no camera or audio): `remote.html`
 
 ## Phone remote
@@ -49,6 +50,8 @@ Protocol tests (Node 22+): `node --test tests/room-control.test.mjs`.
   Instrument on the remote; there is no separate piano switch.
 - **Sound: Piano** fixes the right hand to piano chords; **Sound: Room** follows the left-hand bands.
   In the camera-free demo, drag up/down to change register and left/right to steer the harmony.
+- **Synth Flute** is the highest hand band, also selectable on the screen and remote. It combines an
+  airy tone with detuned harmonics, sliding notes, and vibrato that swells as you hold a note.
 
 `config.js` has `subBass` (level, `body`, upper-body `width`, and envelopes) and `piano` (chord density).
 Set `subBass.body` to `0` for just the deep sine, or `width` to `0` for a centred upper layer too.
@@ -64,10 +67,10 @@ and piano-chord headroom/release. Filtered checks approximate bass roll-off; the
 
 ```
           left wall (y = 0): calm chords
-        ┌───────────────────────────────────────┐
-  phone ▶  Strings  │  Flute  │  Harp  │  Piano  │
- (0, 2) │        z: 0 m → 8 m along the room    │
-        └───────────────────────────────────────┘
+        ┌──────────────────────────────────────────────────────┐
+  phone ▶ Strings  │  Flute  │  Harp  │  Piano  │  Synth Flute │
+ (0, 2) │               z: 0 m → 8 m along the room            │
+        └──────────────────────────────────────────────────────┘
           right wall (y = 4 m): darker chords
 ```
 
@@ -95,7 +98,7 @@ Everything is measured against your own body (in torso lengths from the hips), s
   chord. The more the arm moves, the louder and brighter; when it stops, the note fades.
 - **Right hand out to the side** steers the harmony: close to the body the chords stay calm and at home, far out
   they get darker.
-- **Left hand height picks the instrument**, in 4 bands from low to high: Strings, Flute, Harp, Piano. A border
+- **Left hand height picks the instrument**, in 5 bands from low to high: Strings, Flute, Harp, Piano, Synth Flute. A border
   only counts once the hand is clearly past it, so it doesn't flicker. The left arm itself is silent.
 - Loop recording is **off** for now (`loop.on` in `config.js`); holding both hands together for about 2 s still
   stops the beat. When on: **both hands together, then let go** records a loop of what the right arm plays for 8 beats: a rising beep

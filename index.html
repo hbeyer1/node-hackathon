@@ -82,7 +82,7 @@
 </div>
 
 <script type="module">
-import { CONFIG as CFG } from './config.js?v=26';   // every mapping and threshold lives there
+import { CONFIG as CFG } from './config.js?v=27';   // every mapping and threshold lives there
 import { SoftSubBass, feltChord } from './room-sound.js?v=26';
 import { controlChannel, RoomHost } from './room-control.js?v=26';
 const $ = id => document.getElementById(id);
@@ -256,6 +256,9 @@ const INST = {
              cutoff: 6000, vib: 8, glide: .03, breath: .35 },
   harp:    { range: [55, 86], pluck: pluckHarp },
   piano:   { range: [55, 79], pluck: pluckPianoChord },
+  synthFlute: { range: [65, 89], parts: [['sine', 1, 0, .75], ['triangle', 1, -11, .23], ['triangle', 1, 11, .23],
+                                        ['sine', 2, 0, .22], ['sine', 3, 4, .08]], gain: .18,
+                cutoff: 4200, vib: 23, vibRise: .22, glide: .085, breath: .5, attack: .065 },
 };
 const lower = (inst, semis) => ({ ...inst, range: [inst.range[0] - semis, inst.range[1] - semis] });
 // From the front of the room to the back. Each zone gives the right arm one instrument and the left arm a
@@ -265,6 +268,7 @@ const ZONES = [
   { name: 'Flute', Right: INST.flute, Left: lower(INST.flute, 12) },
   { name: 'Harp', Right: INST.harp, Left: lower(INST.harp, 15) },
   { name: 'Piano', Right: INST.piano, Left: lower(INST.piano, 12) },
+  { name: 'Synth Flute', Right: INST.synthFlute, Left: lower(INST.synthFlute, 12) },
 ];
 const BLEND = 0.5;
 const smoothstep = t => { t = clamp01(t); return t * t * (3 - 2 * t); };
@@ -299,7 +303,7 @@ const LOOKS = [
 let lookIdx = Math.max(0, LOOKS.findIndex(l => l.name.toLowerCase() === (new URLSearchParams(location.search).get('look') || '').toLowerCase()));
 const SOUND_MODES = ['Room', ...ZONES.map(z => z.name)];   // 'Room' = by where you stand; the others fix one
 let soundMode = 0, showStats = true;
-// The left hand's height picks the instrument: 4 bands, low to high. band.w glides to the chosen one.
+// The left hand's height picks the instrument, low to high. band.w glides to the chosen one.
 const mkBand = () => ({ idx: 0, w: ZONES.map((_, i) => +(i === 0)) });
 function pickBand(h) {   // a border only counts once the hand is past it by the dead zone, so it can't flicker
   const e = CFG.bands.edges, dz = CFG.bands.deadZone;
@@ -527,7 +531,7 @@ class ArmVoice {
         if (!part.quiet) part.quiet = t; else if (t - part.quiet > 1.5) { this.stop(part.held); part.held = null; return; }
       }
       if (part.held) {
-        part.held.amp.gain.setTargetAtTime(inst.gain * amp, t, 0.03);
+        part.held.amp.gain.setTargetAtTime(inst.gain * amp, t, amp > 0.01 ? inst.attack ?? 0.03 : 0.03);
         part.held.filter.frequency.setTargetAtTime(inst.cutoff * Math.pow(2, (level - 0.5) * 1.6), t, 0.05);
       }
     });
@@ -540,7 +544,9 @@ class ArmVoice {
   start(inst, note) {
     const t = ctx.currentTime, f = midiHz(note), amp = ctx.createGain(), filter = ctx.createBiquadFilter(), depth = ctx.createGain();
     amp.gain.value = 0; filter.type = 'lowpass'; filter.frequency.value = inst.cutoff; filter.Q.value = 0.7;
-    depth.gain.value = inst.vib; this.lfo.connect(depth);
+    depth.gain.value = inst.vibRise ? inst.vib * 0.25 : inst.vib;
+    if (inst.vibRise) depth.gain.setTargetAtTime(inst.vib, t, inst.vibRise);
+    this.lfo.connect(depth);
     amp.connect(filter); filter.connect(this.out);
     const oscs = inst.parts.map(([type, mult, cents, a]) => {
       const o = ctx.createOscillator(), og = ctx.createGain();
@@ -1623,7 +1629,7 @@ function drawDebug() {
     });
   } else { g.fillStyle = '#ff5a5a'; g.fillText('no body tracked', x0 + 12, cy); }
   // the left hand's bands: the current one lit, the dead zones shaded, a line at the hand's height
-  const bx = x0 + w - 62, by = y0 + 12, bw = 52, hh = bh - 24, Y = v => by + hh * (1 - v), e = [0, ...CFG.bands.edges, 1];
+  const bx = x0 + w - 78, by = y0 + 12, bw = 68, hh = bh - 24, Y = v => by + hh * (1 - v), e = [0, ...CFG.bands.edges, 1];
   ZONES.forEach((z, i) => {
     g.fillStyle = i === band.idx ? 'rgba(90,150,255,.75)' : 'rgba(255,255,255,.1)';
     g.fillRect(bx, Y(e[i + 1]) + 1, bw, Y(e[i]) - Y(e[i + 1]) - 2);
@@ -1844,7 +1850,7 @@ function onHubData(name, d) {
 // ---------- latency stats ----------
 // Shown at the top of every readout: the page's version and config.js's. If they differ, or are older than
 // expected, the browser is still holding an old copy.
-const BUILD = 26, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
+const BUILD = 27, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
 const stat = { fps: 0, infer: 0, age: null, frames: 0, t0: performance.now(), delegate: '-', lens: LENS };
 const ema = (old, v, k = 0.1) => old ? old + (v - old) * k : v;
 function updateHud() {

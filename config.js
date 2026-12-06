@@ -2,7 +2,7 @@
 // Distances are in torso lengths (shoulder line to hip line), so they don't change with distance to the phone.
 // Heights run 0 (arm hanging) … ~0.5 (shoulder height) … 1 (straight up).
 export const CONFIG = {
-  build: 26,           // shown on the readouts next to the page's own number; raise both together
+  build: 27,           // shown on the readouts next to the page's own number; raise both together
   // ---- soft foundation and piano chords ----
   subBass: {
     on: true,           // a centred sub + warm, broad upper body follow each pad root; no reverb
@@ -74,9 +74,9 @@ export const CONFIG = {
     xMax: 1.3,         // hand this far out = darkest chords
     smoothS: 0.3,      // seconds for the steering to follow the hand
   },
-  // ---- left hand up/down → instrument (low to high: Strings, Flute, Harp, Piano) ----
+  // ---- left hand up/down → instrument (low to high: Strings, Flute, Harp, Piano, Synth Flute) ----
   bands: {
-    edges: [0.25, 0.5, 0.75],  // heights of the borders between the 4 bands
+    edges: [0.2, 0.4, 0.6, 0.8],  // heights of the borders between the 5 bands
     deadZone: 0.04,    // the hand must pass a border by this much before the band switches (no flicker)
     blendS: 0.15,      // seconds to crossfade from one instrument to the next
     leftArmPlays: false,       // true = the left arm also plays its own lower voice, as before
