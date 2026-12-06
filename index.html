@@ -293,6 +293,7 @@ const LOOKS = [
   { name: 'Orb', liquid: false },
   // Melt: every person is a soft white figure that keeps dripping downwards and hazing upwards, coloured by density
   { name: 'Melt', liquid: true, prog: 'melt', melt: true, scale: 1.5 },
+  { name: 'Melt wavy', liquid: true, prog: 'melt', melt: true, wob: 0.6, scale: 1.5 },   // no falling, but the figure sways
   { name: 'Melt original', liquid: true, prog: 'melt', melt: true, orig: true, scale: 1.5 },   // falls and wobbles
 ];
 let lookIdx = Math.max(0, LOOKS.findIndex(l => l.name.toLowerCase() === (new URLSearchParams(location.search).get('look') || '').toLowerCase()));
@@ -1519,7 +1520,7 @@ function frame(now) {
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, simOK ? simTex[simCur] : null);
       gl.uniform1i(P.u('uSim'), 0); gl.uniform2f(P.u('uSimTexel'), 1 / (simW || 1), 1 / (simH || 1));
       if (look.melt) { gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, melt.tex[melt.cur]); gl.activeTexture(gl.TEXTURE0);
-        gl.uniform1i(P.u('uBuf'), 2); gl.uniform1i(P.u('uMask'), 1); gl.uniform1f(P.u('uOrig'), look.orig ? 1 : 0); }
+        gl.uniform1i(P.u('uBuf'), 2); gl.uniform1i(P.u('uMask'), 1); gl.uniform1f(P.u('uOrig'), look.wob ?? (look.orig ? 1 : 0)); }
       if (!look.prog) {
         gl.uniform4f(P.u('uLook'), look.hand, simOK ? look.wave : 0, look.bubble, look.fill);
         gl.uniform2f(P.u('uSonic'), look.orb || 0, look.refr || 0);
