@@ -7,7 +7,7 @@ export const CONFIG = {
     autoSize: true,    // false = always detect at the &det= size (512), as before
     torsoMaxPx: 85,    // torso longer than this in the detection picture → use a smaller picture (near person)
     torsoMinPx: 38,    // …shorter than this → use a larger picture (far person)
-    missFrames: 3,     // nobody found for this many frames → try the next size
+    missFrames: 6,     // nobody found for this many frames → try the next size
   },
   // ---- arm movement → loudness ----
   move: {

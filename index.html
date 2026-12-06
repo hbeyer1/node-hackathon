@@ -1343,7 +1343,8 @@ function initCamNet() {
     c.on('data', d => { if (d?.t === 'p') c.send({ t: 'q', ts: d.ts }); });
     c.on('close', drop); c.on('error', drop);
   });
-  peer.on('disconnected', () => { net.status = 'reconnecting…'; if (!peer.destroyed) peer.reconnect(); });
+  const me = peer;   // a camera name that is taken ends in 'disconnected' too: keep that error on the readout
+  peer.on('disconnected', () => { if (me.destroyed || me !== peer) return; net.status = 'reconnecting…'; me.reconnect(); });
   peer.on('error', e => {
     net.status = e.type === 'unavailable-id' ? `room "${ROOM}" already has a "${CAM}" phone` : 'error: ' + e.type;
     if (['unavailable-id', 'network', 'server-error', 'socket-error', 'socket-closed'].includes(e.type)) {
