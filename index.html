@@ -1406,7 +1406,7 @@ function updateHud() {
                                      : 'person     nobody seen\n') + `sound      ${mix}${soundMode ? ' (fixed)' : ''}\n`;
   const chordLine = `harmony    ${harmony.voicing ? CHORDS[harmony.key].name + ' · bar ' + harmony.bar : '–'} · steering ${(harmony.target * 100).toFixed(0)}% (${tap.down ? 'touch' : person.steer})\n` +
     `look       ${LOOKS[lookIdx].name} · water simulation ${simOK ? 'on' : 'not supported on this device'}\n`;
-  const camLines = `camera     ${video.videoWidth}x${video.videoHeight} @ ${stat.fps.toFixed(0)} fps · ${stat.lens} · MoveNet @${DET}px\n` +
+  const camLines = `camera     ${video.videoWidth}x${video.videoHeight} @ ${stat.fps.toFixed(0)} fps · ${stat.lens} · MoveNet @${detSize}px (auto, up to ${DET})\n` +
     `inference  ${stat.infer.toFixed(1)} ms (${stat.delegate})\n` +
     `frame age  ${stat.age != null ? stat.age.toFixed(0) + ' ms' : 'n/a'}\n`;
   if (role === 'view') {
@@ -1441,11 +1441,13 @@ async function onFrame(now, meta) {
     let poses = [];
     try { poses = await detector.estimatePoses(video); } catch (e) { console.error(e); }
     const t1 = performance.now();
-    handleLocal(pickPerson(poses));
+    const who = pickPerson(poses);
+    handleLocal(who);
     stat.infer = ema(stat.infer, t1 - t);
     if (meta?.captureTime) stat.age = ema(stat.age, t1 - meta.captureTime);
     stat.frames++;
     if (t1 - stat.t0 > 500) { stat.fps = stat.frames * 1000 / (t1 - stat.t0); stat.frames = 0; stat.t0 = t1; }
+    try { await setSize(wantSize(who)); } catch (e) { console.error(e); }
   }
   schedule();
 }
@@ -1491,15 +1493,40 @@ function loadScript(src) {
 const store = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } },
                 set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} } };
 const tfLib = lib => loadScript(`https://cdn.jsdelivr.net/npm/@${lib}`);
+// smoothing happens on the computer (One Euro filters), so the phone sends raw keypoints, with no extra lag
+const newDetector = size => poseDetection.createDetector(poseDetection.SupportedModels.MoveNet,
+  { modelType: poseDetection.movenet.modelType.MULTIPOSE_LIGHTNING, multiPoseMaxDimension: size, modelUrl: MODEL_URL,
+    enableTracking: false, enableSmoothing: false });
 async function makeDetector(backend) {
   if (!await tf.setBackend(backend)) throw new Error(backend + ' unavailable');
   await tf.ready();
-  // smoothing happens on the computer (One Euro filters), so the phone sends raw keypoints, with no extra lag
-  const d = await poseDetection.createDetector(poseDetection.SupportedModels.MoveNet,
-    { modelType: poseDetection.movenet.modelType.MULTIPOSE_LIGHTNING, multiPoseMaxDimension: DET, modelUrl: MODEL_URL,
-      enableTracking: false, enableSmoothing: false });
+  const d = await newDetector(DET);
   await d.estimatePoses(video);   // compile the GPU programs before the first real frame
   return d;
+}
+
+// The model finds a person best when their torso is about 40–85 px long in the picture it looks at. Someone
+// close to the phone is far bigger than that at DET pixels (it then loses the legs, or the whole person), so
+// the picture is shrunk for near people and kept large for far ones: the size steps down when the torso looks
+// too big, up when too small, and tries the other sizes when nobody is found. &det= is the largest size.
+const SIZES = [256, 384, 512, 640].filter(s => s < DET).concat(DET), detectors = {};
+let detSize = DET, misses = 0;
+function wantSize(pose) {
+  const i = SIZES.indexOf(detSize), k = pose?.keypoints, T = CFG.tracking;
+  if (!T.autoSize) return detSize;
+  if (k && Math.min(k[5].score, k[6].score, k[11].score, k[12].score) >= SEEN) {
+    misses = 0;
+    const px = dist(mid(k[5], k[6]), mid(k[11], k[12])) / Math.max(video.videoWidth, video.videoHeight) * detSize;
+    return SIZES[px > T.torsoMaxPx && i > 0 ? i - 1 : px < T.torsoMinPx && i < SIZES.length - 1 ? i + 1 : i];
+  }
+  if (++misses < T.missFrames) return detSize;
+  misses = 0;
+  return SIZES[(i + SIZES.length - 1) % SIZES.length];   // nobody (or no torso): next size down, then round again
+}
+async function setSize(size) {
+  if (size === detSize) return;
+  detectors[size] ||= await newDetector(size);
+  detSize = size; detector = detectors[size];
 }
 async function timeDetector(d, n = 10) {
   await d.estimatePoses(video);
@@ -1539,7 +1566,7 @@ async function createDetector() {
   if (!best) best = { d: await makeDetector('webgl'), b: 'webgl' };
   if (tf.getBackend() !== best.b) await tf.setBackend(best.b);
   if (BACKEND === 'auto') store.set(memo, best.b);
-  detector = best.d; stat.delegate = best.b;
+  detector = detectors[DET] = best.d; stat.delegate = best.b;
 }
 
 async function start(chosen, camName) {

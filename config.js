@@ -2,6 +2,13 @@
 // Distances are in torso lengths (shoulder line to hip line), so they don't change with distance to the phone.
 // Heights run 0 (arm hanging) … ~0.5 (shoulder height) … 1 (straight up).
 export const CONFIG = {
+  // ---- body tracking on the phone: the detection size follows how big the person looks ----
+  tracking: {
+    autoSize: true,    // false = always detect at the &det= size (512), as before
+    torsoMaxPx: 85,    // torso longer than this in the detection picture → use a smaller picture (near person)
+    torsoMinPx: 38,    // …shorter than this → use a larger picture (far person)
+    missFrames: 3,     // nobody found for this many frames → try the next size
+  },
   // ---- arm movement → loudness ----
   move: {
     min: 0.4,          // arm speed (torso lengths / s) where sound starts (link option &movemin= overrides)
