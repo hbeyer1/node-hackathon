@@ -45,7 +45,9 @@ Everything is measured against your own body (in torso lengths from the hips), s
   starts it, a tick marks each beat, a falling beep ends it, and a red bar shows the progress. It then repeats and
   follows the chords. Up to 4 loops; a fifth fades the oldest out. **Keep the hands together** (about 2 s) to clear
   all loops.
-- **Leg kick** plays a drum: one foot leaving its resting place while the other stays.
+- **Leg kick** plays a drum and sets a beat going: a kick drum on every beat, a bass note on the chord's root in
+  between and a light hi-hat, for 8 bars after the last kick (`groove` in `config.js`). Clearing the loops stops it.
+  A kick is one foot leaving its resting place while the other stays; a small one is enough.
 - **Crouch**: going down plays a falling sweep, muffles the sound and brings up a rumble. Standing back up hits and
   opens the sound again. It is read from the shoulders dropping, so it works even when the legs are not seen.
 - **Ambient**: when the arms are still for a moment, the room takes over. Where you stand across the room (left
