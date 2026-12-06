@@ -2,6 +2,13 @@
 // Distances are in torso lengths (shoulder line to hip line), so they don't change with distance to the phone.
 // Heights run 0 (arm hanging) … ~0.5 (shoulder height) … 1 (straight up).
 export const CONFIG = {
+  // ---- how the phone reaches the screen ----
+  net: {
+    // public MQTT relays used next to the direct link (and instead of it when that fails); [] = direct link only.
+    // A link can override them: &relay=wss://host:port/path (comma-separated), &relay=0 = off.
+    relays: ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'],
+    mqttLib: 'https://unpkg.com/mqtt@5.17.0/dist/mqtt.min.js',
+  },
   // ---- body tracking on the phone: the detection size follows how big the person looks ----
   tracking: {
     autoSize: false,   // true (or &autosize=1 on the phone link) = shrink the picture for people close to the phone
