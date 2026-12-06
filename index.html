@@ -957,6 +957,11 @@ const gl = glc.getContext('webgl2', { antialias: false, alpha: false });
 // Fill the torso and head between their tracked joints, not just the bones. All looks share the
 // same flat interior so lighting/refraction follows the silhouette rather than drawing an X inside it.
 const BODY_FILL_GLSL = `
+vec2 bodyPoint(vec2 p) {
+  if (uFilled < 0.5) return p;
+  return p + vec2(sin(p.y * 20. + uTime * 1.5 + sin(p.x * 17. - uTime * 0.7)),
+                  cos(p.x * 18. - uTime * 1.1)) * 0.005;
+}
 float triangleFill(vec2 p, vec2 a, vec2 b, vec2 c, float width) {
   // Unseen segments are parked at (9, 9); never stretch a fill towards those placeholders.
   if (any(greaterThan(abs(a), vec2(8.))) || any(greaterThan(abs(b), vec2(8.))) || any(greaterThan(abs(c), vec2(8.)))) return 0.;
@@ -980,7 +985,12 @@ vec3 solidBody(vec3 background, float mask, vec2 p) {
   // An opaque, softly tinted surface: rings and background light must not show through the chest.
   // Keep the original glass highlights at the silhouette's soft rim; Lines is entirely unchanged.
   vec3 tint = mix(uColA, uColB, clamp(0.5 + p.y, 0., 1.));
-  vec3 surface = mix(vec3(0.92, 0.94, 1.), tint, 0.22);
+  // Broad, slowly travelling swells give the opaque surface soft moving highlights, not bone lines.
+  float x = p.x * 22. + uTime * 0.9, y = p.y * 18. - uTime * 1.2;
+  vec3 n = normalize(vec3(-0.7 * cos(x) * cos(y), 0.6 * sin(x) * sin(y), 1.));
+  float diffuse = max(dot(n, normalize(vec3(-0.5, 0.65, 1.))), 0.);
+  float shine = pow(max(dot(n, normalize(vec3(-0.25, 0.35, 1.))), 0.), 28.);
+  vec3 surface = mix(vec3(0.92, 0.94, 1.), tint, 0.3) * (0.72 + 0.34 * diffuse) + shine * 0.18;
   return mix(background, surface, uFilled * smoothstep(0.08, 0.4, mask));
 }
 `;
@@ -1000,6 +1010,7 @@ float sdSeg(vec2 p, vec2 a, vec2 b) {
 ${BODY_FILL_GLSL}
 // soft height field of one filled figure, with rounded limbs and silhouette edges
 float handH(vec2 p, int k) {
+  p = bodyPoint(p);
   vec3 hd = uHand[k];
   if (hd.y < 0.01) return 0.;
   float acc = uFilled > 0.5 ? bodyFill(p, k, hd.x) : 0.;
@@ -1095,6 +1106,7 @@ float sdSeg(vec2 p, vec2 a, vec2 b) {
 }
 ${BODY_FILL_GLSL}
 float handH(vec2 p, int k) {
+  p = bodyPoint(p);
   vec3 hd = uHand[k];
   if (hd.y < 0.01) return 0.;
   float acc = uFilled > 0.5 ? bodyFill(p, k, hd.x) : 0.;
@@ -1211,6 +1223,7 @@ float sdSeg(vec2 p, vec2 a, vec2 b) {
 }
 ${BODY_FILL_GLSL}
 float handH(vec2 p, int k) {
+  p = bodyPoint(p);
   vec3 hd = uHand[k];
   if (hd.y < 0.01) return 0.;
   float acc = uFilled > 0.5 ? bodyFill(p, k, hd.x) : 0.;
