@@ -1226,14 +1226,12 @@ float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f);
   return mix(mix(a,b,f.x), mix(c,d,f.x), f.y); }
 void main(){
   vec2 uv = gl_FragCoord.xy * uTexel;
-  float fall = 0.088 * uDt;                                   // 8.8% of the height per second
-  float prev = uv.y + fall < 1. ? texture(uPrev, uv + vec2(0., fall)).r : 0.;
-  float nz = smoothstep(0.15, 0.85, n2(vec2(uv.x / 0.017, uTime / 8.)));
-  float decay = pow(mix(0.956, 0.990, nz), uDt * 30.);        // each column fades at its own speed
+  float prev = texture(uPrev, uv).r;                          // no falling: the figure only leaves a short trace where it was
+  float decay = pow(0.92, uDt * 30.);
   float e = 0.004;                                            // mask blurred by about 0.8% of the width
   float src = (textureLod(uMask, uv, 2.).r * 2. + textureLod(uMask, uv + vec2(e, 0.), 2.).r + textureLod(uMask, uv - vec2(e, 0.), 2.).r
              + textureLod(uMask, uv + vec2(0., e), 2.).r + textureLod(uMask, uv - vec2(0., e), 2.).r) / 6.;
-  o = vec4(min(prev * decay + 1.5 * uDt * src, 4.), 0., 0., 1.);
+  o = vec4(min(prev * decay + 4. * uDt * src, 4.), 0., 0., 1.);
 }`;
 const MELT_FRAG = `#version 300 es
 precision highp float;
