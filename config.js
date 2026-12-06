@@ -4,7 +4,7 @@
 export const CONFIG = {
   // ---- body tracking on the phone: the detection size follows how big the person looks ----
   tracking: {
-    autoSize: true,    // false = always detect at the &det= size (512), as before
+    autoSize: false,   // true (or &autosize=1 on the phone link) = shrink the picture for people close to the phone
     torsoMaxPx: 85,    // torso longer than this in the detection picture → use a smaller picture (near person)
     torsoMinPx: 38,    // …shorter than this → use a larger picture (far person)
     missFrames: 6,     // nobody found for this many frames → try the next size

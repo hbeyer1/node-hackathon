@@ -1345,9 +1345,16 @@ function initCamNet() {
     c.on('close', drop); c.on('error', drop);
   });
   const me = peer;   // a camera name that is taken ends in 'disconnected' too: keep that error on the readout
-  peer.on('disconnected', () => { if (me.destroyed || me !== peer) return; net.status = 'reconnecting…'; me.reconnect(); });
+  // PeerJS also fires 'disconnected' in the middle of giving up after an error. Reconnecting right there
+  // leaves a hidden connection that keeps this phone's name taken, so every later try is refused. Wait until
+  // it has finished: only a peer that is still alive (it lost the server after being connected) reconnects.
+  peer.on('disconnected', () => setTimeout(() => {
+    if (me !== peer || me.destroyed || !me.disconnected) return;
+    net.status = 'reconnecting…' + (net.err ? ` (last error: ${net.err})` : ''); me.reconnect();
+  }, 300));
   peer.on('error', e => {
-    net.status = e.type === 'unavailable-id' ? `room "${ROOM}" already has a "${CAM}" phone` : 'error: ' + e.type;
+    net.err = e.type;
+    net.status = e.type === 'unavailable-id' ? `name still taken (another "${CAM}" phone in room "${ROOM}", or this one just reloaded: up to a minute), retrying` : 'error: ' + e.type + ', retrying';
     if (['unavailable-id', 'network', 'server-error', 'socket-error', 'socket-closed'].includes(e.type)) {
       clearTimeout(retryTimer);
       retryTimer = setTimeout(() => { peer.destroy(); conns = []; initCamNet(); }, 3000);
@@ -1360,7 +1367,8 @@ function initViewNet() {
   net.status = 'connecting…';
   peer = new Peer(peerOpts());
   peer.on('open', () => { net.status = 'online'; reinit = false; CAM_NAMES.forEach(connectHub); });
-  peer.on('disconnected', () => { if (!peer.destroyed) peer.reconnect(); });
+  const me = peer;
+  peer.on('disconnected', () => setTimeout(() => { if (me === peer && !me.destroyed && me.disconnected) me.reconnect(); }, 300));   // see initCamNet
   peer.on('error', e => {
     const name = CAM_NAMES.find(n => String(e.message).includes(hubId(n)));
     if (e.type === 'peer-unavailable' && name) { hubs[name].status = 'waiting for phone…'; retryHub(name, 1500); }
@@ -1408,7 +1416,7 @@ function updateHud() {
                                      : 'person     nobody seen\n') + `sound      ${mix}${soundMode ? ' (fixed)' : ''}\n`;
   const chordLine = `harmony    ${harmony.voicing ? CHORDS[harmony.key].name + ' · bar ' + harmony.bar : '–'} · steering ${(harmony.target * 100).toFixed(0)}% (${tap.down ? 'touch' : person.steer})\n` +
     `look       ${LOOKS[lookIdx].name} · water simulation ${simOK ? 'on' : 'not supported on this device'}\n`;
-  const camLines = `camera     ${video.videoWidth}x${video.videoHeight} @ ${stat.fps.toFixed(0)} fps · ${stat.lens} · MoveNet @${detSize}px (auto, up to ${DET})\n` +
+  const camLines = `camera     ${video.videoWidth}x${video.videoHeight} @ ${stat.fps.toFixed(0)} fps · ${stat.lens} · MoveNet @${detSize}px${AUTOSIZE ? ` (auto, up to ${DET})` : ''}\n` +
     `inference  ${stat.infer.toFixed(1)} ms (${stat.delegate})\n` +
     `frame age  ${stat.age != null ? stat.age.toFixed(0) + ' ms' : 'n/a'}\n`;
   if (role === 'view') {
@@ -1425,7 +1433,8 @@ function updateHud() {
   const pipeline = stat.age != null ? stat.age : stat.infer + (stat.fps ? 500 / stat.fps : 0);
   if (role === 'cam') {
     hud.textContent = camLines + `person     ${local?.l ? 'in view' : 'nobody in view'}\n` +
-      `room       ${ROOM} · this phone: ${CAM} · ${conns.length ? conns.length + ' screen' + (conns.length > 1 ? 's' : '') + ' connected' : net.status + ', no screens yet'}\n` +
+      `room       ${ROOM} · this phone: ${CAM}\n` +
+      `link       ${conns.length ? conns.length + ' screen' + (conns.length > 1 ? 's' : '') + ' connected' : net.status + ', no screens yet'}\n` +
       `screen     ${linkFor('view').replace(/^https?:\/\//, '')}`;
   } else {
     hud.textContent = camLines + personLine + chordLine + audioLine + `≈ total    ${(pipeline + audio).toFixed(0)} ms${stat.age == null ? ' + camera' : ''}`;
@@ -1449,7 +1458,7 @@ async function onFrame(now, meta) {
     if (meta?.captureTime) stat.age = ema(stat.age, t1 - meta.captureTime);
     stat.frames++;
     if (t1 - stat.t0 > 500) { stat.fps = stat.frames * 1000 / (t1 - stat.t0); stat.frames = 0; stat.t0 = t1; }
-    try { await setSize(wantSize(who)); } catch (e) { console.error(e); }
+    setSize(wantSize(who));
   }
   schedule();
 }
@@ -1511,11 +1520,13 @@ async function makeDetector(backend) {
 // close to the phone is far bigger than that at DET pixels (it then loses the legs, or the whole person), so
 // the picture is shrunk for near people and kept large for far ones: the size steps down when the torso looks
 // too big, up when too small, and tries the other sizes when nobody is found. &det= is the largest size.
-const SIZES = [256, 384, 512, 640].filter(s => s < DET).concat(DET), detectors = {};
+// Off unless the phone's link has &autosize=1 (or tracking.autoSize in config.js): not yet proven on a phone.
+const SIZES = [256, 384, 512, 640].filter(s => s < DET).concat(DET);
+const AUTOSIZE = Q.has('autosize') ? Q.get('autosize') !== '0' : CFG.tracking.autoSize;
 let detSize = DET, misses = 0;
 function wantSize(pose) {
   const i = SIZES.indexOf(detSize), k = pose?.keypoints, T = CFG.tracking;
-  if (!T.autoSize) return detSize;
+  if (!AUTOSIZE) return detSize;
   if (k && Math.min(k[5].score, k[6].score, k[11].score, k[12].score) >= SEEN) {
     misses = 0;
     const px = dist(mid(k[5], k[6]), mid(k[11], k[12])) / Math.max(video.videoWidth, video.videoHeight) * detSize;
@@ -1525,10 +1536,8 @@ function wantSize(pose) {
   misses = 0;
   return SIZES[(i + SIZES.length - 1) % SIZES.length];   // nobody (or no torso): next size down, then round again
 }
-async function setSize(size) {
-  if (size === detSize) return;
-  detectors[size] ||= await newDetector(size);
-  detSize = size; detector = detectors[size];
+function setSize(size) {   // the one loaded model is told to look at a smaller or larger picture
+  if (size !== detSize && detector) detector.multiPoseMaxDimension = detSize = size;
 }
 async function timeDetector(d, n = 10) {
   await d.estimatePoses(video);
@@ -1568,7 +1577,7 @@ async function createDetector() {
   if (!best) best = { d: await makeDetector('webgl'), b: 'webgl' };
   if (tf.getBackend() !== best.b) await tf.setBackend(best.b);
   if (BACKEND === 'auto') store.set(memo, best.b);
-  detector = detectors[DET] = best.d; stat.delegate = best.b;
+  detector = best.d; stat.delegate = best.b;
 }
 
 async function start(chosen, camName) {

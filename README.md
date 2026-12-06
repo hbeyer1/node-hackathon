@@ -92,7 +92,8 @@ Options on the links:
 | `front` | computer | `0,2` | where the phone stands, as `z,y` in metres (it is aimed at the middle of the room) |
 | `cams` | computer | `front` | which phones to listen to; `front,back` adds a phone `&cam=back` at the back wall |
 | `movemin`, `movefull` | computer | `0.4`, `2.5` | arm speed (torso lengths per second) where sound starts / is at full; raise `movemin` if still arms make sound |
-| `det` | phone | `512` | the largest detection resolution (multiple of 32); `640` finds people further away, costs more GPU time. The phone picks 256 / 384 / up to this by itself from how big the person looks: near people need a small picture, far people a large one (`tracking` in `config.js`) |
+| `det` | phone | `512` | the largest detection resolution (multiple of 32); `640` finds people further away, costs more GPU time. |
+| `autosize` | phone | off | `1` = the phone picks 256 / 384 / up to `det` by itself from how big the person looks (near people need a small picture). Experimental |
 | `fov` | phone | `106` (`67` with `lens=wide`) | the camera's field of view across the long side of the picture, in degrees |
 | `lens` | phone | `ultra` | the iPhone's ultra-wide (0.5x) back camera: sees the whole 4 m width from 1.5 m in front of the phone, and people near the phone stay small enough for the model. `wide` = the normal 1x camera: sees further, but loses people who stand close. A phone without an ultra-wide camera uses the normal one |
 | `backend` | phone | `auto` | `auto` times WebGPU (iOS 26 Safari, Chrome) against WebGL on the first start and keeps the faster on that phone; `webgl` / `webgpu` force one |
