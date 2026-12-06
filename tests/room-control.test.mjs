@@ -70,11 +70,17 @@ test('missing confirmation times out instead of replaying edits indefinitely', t
 
 test('bass volume glides and remains silent when disabled', () => {
   const changes = [];
-  const bass = Object.create(SoftSubBass.prototype);
-  Object.assign(bass, { ctx: { currentTime: 10 }, enabled: true, bus: { gain: { setTargetAtTime: (...args) => changes.push(args) } } });
+  const ctx = { currentTime: 10, createGain: () => ({
+    gain: { value: 0, setTargetAtTime: (...args) => changes.push(args) }, connect() {},
+  }) };
+  const bass = new SoftSubBass(ctx, {});
+  assert.equal(bass.level, 0.2); assert.equal(bass.body, 0.85); assert.equal(bass.width, 0.65);
   bass.setLevel(0.07); assert.deepEqual(changes.at(-1), [0.07, 10, 0.15]);
   bass.setEnabled(false); bass.setLevel(0.14); assert.equal(changes.at(-1)[0], 0);
   bass.setEnabled(true); assert.equal(changes.at(-1)[0], 0.14);
+  const muted = new SoftSubBass(ctx, {}, { on: false });
+  muted.setLevel(0.1); assert.equal(changes.at(-1)[0], 0);
+  muted.setEnabled(true); assert.equal(changes.at(-1)[0], 0.1);
 });
 
 test('closing the network channel never publishes from disconnect callbacks', async t => {
