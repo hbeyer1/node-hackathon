@@ -267,6 +267,12 @@ const LOOKS = [
   { name: 'Pulse', liquid: true, hand: 1.0, wave: 1.2, bubble: 1, fill: 1, drops: 0 },
   { name: 'Caustics', liquid: true, prog: 'caustic', drops: 1.2 },
   { name: 'Orb', liquid: false },
+  // Silhouettes: everyone tracked (up to six) is a soft, out-of-focus body, as if seen through frosted glass.
+  // sil = the design in the shader; fade = how quickly the smear a body leaves behind disappears (per frame).
+  { name: 'Frost',  liquid: true, prog: 'sil', sil: 0, fade: 0.10, light: true },   // dark body on a pale page
+  { name: 'Ghosts', liquid: true, prog: 'sil', sil: 1, fade: 0.035, light: true },  // grey bodies with long smears of where they were
+  { name: 'Heat',   liquid: true, prog: 'sil', sil: 2, fade: 0.06, light: true },   // deep blue body with a glowing edge on the harmony colours
+  { name: 'Aura',   liquid: true, prog: 'sil', sil: 3, fade: 0.05 },                // a body of light with a coloured halo, on black
 ];
 let lookIdx = Math.max(0, LOOKS.findIndex(l => l.name.toLowerCase() === (new URLSearchParams(location.search).get('look') || '').toLowerCase()));
 const SOUND_MODES = ['Room', ...ZONES.map(z => z.name)];   // 'Room' = by where you stand; the others fix one
@@ -1111,6 +1117,62 @@ void main() {
   }
   o = vec4(outc, 1.);
 }`;
+// Silhouettes. The bodies are drawn small and flat on a hidden canvas (drawSil) and arrive here as a picture:
+// red = where the bodies are now, green = where they have been lately. Blurring that picture gives the
+// out-of-focus look; each design then colours it differently.
+const SIL_FRAG = `#version 300 es
+precision highp float;
+precision highp sampler2D;
+uniform vec2 uRes; uniform float uTime, uLevel, uStyle;
+uniform vec3 uColA, uColB;
+uniform sampler2D uSil; uniform vec2 uSilTexel;
+out vec4 o;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+}
+// soft blur: a few samples from a smaller copy of the picture (lod = how much smaller, so how blurred)
+vec2 blur(vec2 uv, float lod) {
+  vec2 d = uSilTexel * exp2(lod) * 0.9;
+  return (2. * textureLod(uSil, uv, lod).rg + textureLod(uSil, uv + d, lod).rg + textureLod(uSil, uv - d, lod).rg
+        + textureLod(uSil, uv + vec2(d.x, -d.y), lod).rg + textureLod(uSil, uv + vec2(-d.x, d.y), lod).rg) / 6.;
+}
+void main() {
+  float m = min(uRes.x, uRes.y);
+  vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / m, uv = gl_FragCoord.xy / uRes;
+  // the glass is unevenly frosted: the blur drifts between sharper and softer, and grows with the sound
+  float un = noise(p * 2.2 + uTime * 0.05);
+  float lod = 2.2 + 1.3 * un + 0.8 * uLevel;
+  vec2 a = blur(uv, lod), b = blur(uv, lod + 2.2);
+  float body = smoothstep(0.12, 0.8, a.r), halo = b.r, trail = smoothstep(0.06, 0.7, max(b.g, a.g));
+  float grain = (hash(gl_FragCoord.xy + fract(uTime) * 61.) - 0.5) * 0.035;
+  vec3 col;
+  if (uStyle < 0.5) {            // Frost: a dark figure behind milky glass
+    vec3 bg = vec3(0.94, 0.935, 0.92) - 0.10 * dot(p, p) + 0.03 * un;
+    bg = mix(bg, bg * (0.75 + 0.5 * mix(uColA, uColB, 0.5 + 0.5 * p.x)), 0.07);       // a breath of the harmony colour
+    float dark = clamp(body * 0.93 + halo * 0.30 + trail * 0.16, 0., 0.97);
+    col = mix(bg, vec3(0.035, 0.035, 0.045), dark);
+  } else if (uStyle < 1.5) {     // Ghosts: lighter figures, long smears where they moved
+    vec3 bg = vec3(0.95, 0.955, 0.96) - 0.07 * dot(p, p);
+    float dark = clamp(body * 0.74 + halo * 0.18 + trail * 0.42, 0., 0.9);
+    col = mix(bg, vec3(0.06, 0.065, 0.08), dark);
+  } else if (uStyle < 2.5) {     // Heat: the harmony colours fill the page, the figure is deep blue with a glowing edge
+    float w = 0.5 + 0.5 * sin(p.x * 1.6 + 0.8 * sin(p.y * 1.3 + uTime * 0.11) + uTime * 0.07);
+    vec3 bg = mix(uColA, uColB, smoothstep(0.1, 0.9, w)) * 1.05 + 0.10;
+    bg = mix(bg, vec3(1.), 0.18 * exp(-dot(p - vec2(0.25, 0.1), p - vec2(0.25, 0.1)) * 3.));
+    vec3 hot = mix(uColB, vec3(1., 0.1, 0.35), 0.55) * 1.3;
+    vec3 deep = vec3(0.02, 0.0, 0.32) + 0.10 * uColA.zxy;
+    col = mix(bg, hot, clamp(trail * 0.75 + halo * (0.5 + 0.6 * uLevel), 0., 1.));    // glow and smears
+    col = mix(col, deep, body * 0.97);
+  } else {                       // Aura: a figure of light on black, wrapped in the harmony colours
+    vec3 bg = vec3(0.012, 0.014, 0.03) + 0.05 * uColA * exp(-dot(p, p) * 2.);
+    col = bg + uColA * halo * (0.9 + 0.8 * uLevel) + uColB * trail * 0.55;
+    col = mix(col, vec3(0.97, 0.96, 1.), body * 0.9);
+    col = 1. - exp(-col * 1.4);
+  }
+  o = vec4(col + grain, 1.);
+}`;
 // Sunlight bouncing off pool water onto a ceiling: a slowly drifting net of light whose bright threads sit
 // where a wave field crosses zero. The simulated ripples and the hands push that field around.
 const CAUSTIC_FRAG = `#version 300 es
@@ -1171,7 +1233,7 @@ function initGL() {
     const cache = {};
     return { p, u: n => cache[n] ??= gl.getUniformLocation(p, n) };
   };
-  progs.orb = mk(FRAG); progs.liquid = mk(LIQUID_FRAG); progs.sim = mk(SIM_FRAG); progs.caustic = mk(CAUSTIC_FRAG);
+  progs.orb = mk(FRAG); progs.liquid = mk(LIQUID_FRAG); progs.sim = mk(SIM_FRAG); progs.caustic = mk(CAUSTIC_FRAG); progs.sil = mk(SIL_FRAG);
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
   gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
@@ -1294,7 +1356,8 @@ function frame(now) {
   if (look.liquid && look.drops && Math.random() < look.drops / 60)   // ambient rain keeps the surface alive
     splash(Math.random() * W, Math.random() * H, 0.02 + Math.random() * 0.02, 0.25 + Math.random() * 0.35);
   if (progs.orb) {
-    if (look.liquid && simOK) { // advance the water two steps per frame; new disturbances go into the first
+    const silTexel = look.prog === 'sil' ? drawSil(look) : null;
+    if (look.liquid && simOK && !silTexel) { // advance the water two steps per frame; new disturbances go into the first
       gl.useProgram(progs.sim.p); gl.viewport(0, 0, simW, simH);
       gl.uniform2f(progs.sim.u('uTexel'), 1 / simW, 1 / simH); gl.uniform1f(progs.sim.u('uAspect'), simW / simH);
       gl.uniform1i(progs.sim.u('uPrev'), 0); gl.activeTexture(gl.TEXTURE0);
@@ -1318,6 +1381,7 @@ function frame(now) {
     if (look.liquid) {
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, simOK ? simTex[simCur] : null);
       gl.uniform1i(P.u('uSim'), 0); gl.uniform2f(P.u('uSimTexel'), 1 / (simW || 1), 1 / (simH || 1));
+      if (silTexel) { gl.uniform1i(P.u('uSil'), 1); gl.uniform2fv(P.u('uSilTexel'), silTexel); gl.uniform1f(P.u('uStyle'), look.sil); }
       if (!look.prog) {
         gl.uniform4f(P.u('uLook'), look.hand, simOK ? look.wave : 0, look.bubble, look.fill);
         gl.uniform2f(P.u('uSonic'), look.orb || 0, look.refr || 0);
@@ -1328,6 +1392,66 @@ function frame(now) {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
   drawUI();
+}
+
+// ---------- silhouettes: the bodies as a small flat picture for the shader ----------
+const silNow = document.createElement('canvas'), silTrail = document.createElement('canvas');
+const sn = silNow.getContext('2d'), st = silTrail.getContext('2d');
+let silTex = null;
+// one body from its 13 joints: head, neck, a filled torso, limbs that get thinner towards hands and feet
+function drawBody(c, q, colour) {
+  const ok = i => q[i].v >= SEEN, P = i => q[i];
+  if (!(ok(L_SH) && ok(R_SH))) return;
+  const sh = mid(P(L_SH), P(R_SH)), hipOk = ok(L_HIP) && ok(R_HIP), hip = hipOk ? mid(P(L_HIP), P(R_HIP)) : { x: sh.x, y: sh.y + dist(P(L_SH), P(R_SH)) * 1.5 };
+  const T = Math.max(4, dist(sh, hip));
+  c.strokeStyle = c.fillStyle = colour; c.lineCap = c.lineJoin = 'round';
+  const line = (a, b, w) => { c.lineWidth = w * T; c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); c.stroke(); };
+  const dot = (a, r) => { c.beginPath(); c.arc(a.x, a.y, r * T, 0, 7); c.fill(); };
+  if (hipOk) {   // torso: shoulders a little wider than the hips, rounded by a thick outline
+    c.lineWidth = 0.3 * T; c.beginPath();
+    c.moveTo(P(L_SH).x, P(L_SH).y); c.lineTo(P(R_SH).x, P(R_SH).y); c.lineTo(P(R_HIP).x, P(R_HIP).y); c.lineTo(P(L_HIP).x, P(L_HIP).y);
+    c.closePath(); c.fill(); c.stroke();
+  } else line(P(L_SH), P(R_SH), 0.3);
+  const head = ok(NOSE) ? { x: P(NOSE).x + (P(NOSE).x - sh.x) * 0.2, y: P(NOSE).y + (P(NOSE).y - sh.y) * 0.2 } : { x: sh.x, y: sh.y - 0.5 * T };
+  line(sh, head, 0.2); dot(head, 0.27);
+  for (const [s, e, w] of [[L_SH, L_EL, L_WR], [R_SH, R_EL, R_WR]]) {
+    if (ok(s) && ok(e)) line(P(s), P(e), 0.21);
+    if (ok(e) && ok(w)) { line(P(e), P(w), 0.16); dot(P(w), 0.1); }
+  }
+  for (const [h, k, a] of [[L_HIP, L_KN, L_AN], [R_HIP, R_KN, R_AN]]) {
+    if (ok(h) && ok(k)) line(P(h), P(k), 0.29);
+    if (ok(k) && ok(a)) { line(P(k), P(a), 0.21); line(P(a), { x: P(a).x + (a === L_AN ? -0.12 : 0.12) * T, y: P(a).y + 0.06 * T }, 0.15); }
+  }
+}
+function drawSil(look) {
+  const k = 320 / Math.max(W, H), w = Math.max(2, Math.round(W * k)), h = Math.max(2, Math.round(H * k));
+  if (silNow.width !== w || silNow.height !== h) { silNow.width = silTrail.width = w; silNow.height = silTrail.height = h; }
+  st.globalCompositeOperation = 'source-over'; st.fillStyle = `rgba(0,0,0,${look.fade})`; st.fillRect(0, 0, w, h);   // old smears fade
+  sn.globalCompositeOperation = 'source-over'; sn.fillStyle = '#000'; sn.fillRect(0, 0, w, h);
+  st.globalCompositeOperation = sn.globalCompositeOperation = 'lighten';   // overlapping limbs don't add up
+  const bodies = players.filter(p => p.vis > 0.02 && p.person.fig).sort((a, b) => b.person.z - a.person.z);   // far ones first
+  for (const p of bodies) {
+    // people stand where they are in the room: across the screen by their side-to-side place, larger when nearer
+    const near = 1 - clamp01(p.person.z / LEN), size = 0.15 + 0.13 * near;
+    const cx = W * (0.5 + 0.36 * (p.person.y / WID * 2 - 1)), cy = H * (0.52 + 0.05 * near), S = size * Math.min(W, H);
+    p.sil ||= KP.map(() => ({ x: cx, y: cy, v: 0 }));
+    p.person.fig.forEach((v, i) => { const q = p.sil[i]; q.x = lerp(q.x, (cx + v.x * S) * k, 0.5); q.y = lerp(q.y, (cy + v.y * S) * k, 0.5); q.v = v.v; });
+    const shade = Math.round(255 * p.vis * (0.55 + 0.45 * near));   // far people are fainter
+    drawBody(st, p.sil, `rgb(0,${shade},0)`); drawBody(sn, p.sil, `rgb(${shade},0,0)`);
+  }
+  sn.drawImage(silTrail, 0, 0);
+  if (!silTex) {
+    silTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, silTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  }
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, silTex);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, silNow);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.activeTexture(gl.TEXTURE0);
+  return [1 / w, 1 / h];
 }
 
 function drawUI() {
@@ -1909,21 +2033,26 @@ function startDemo() {
     const now = performance.now(), t = now / 1000, vw = 640, vh = 480;
     if (tap.down) lastTouch = now;
     if (now - lastTouch < 5000) return onSkeleton('front', { vw, vh, fov: 67, l: null, fps: 30, inf: 0, age: 0 });
-    const T = 80 + 28 * Math.sin(t * 0.11);                        // torso length in pixels: nearer / further
-    const cx = vw * (0.5 + 0.3 * Math.sin(t * 0.07)), hy = 300;    // drifting left and right
-    const sh = { x: cx, y: hy - T }, pts = [];
-    const arm = (side, ph) => {                                      // one arm sweeping up and down, in bursts
-      const burst = Math.max(0, Math.sin(t * 0.5 + ph)), a = -0.2 + 1.5 * (0.5 + 0.5 * Math.sin(t * 0.33 + ph * 2)) + 0.5 * burst * Math.sin(t * 5 + ph);
-      const s0 = { x: cx + side * T * 0.36, y: sh.y }, L = T * 0.62;
-      const el = { x: s0.x + side * L * Math.sin(a) * 0.9, y: s0.y + L * Math.cos(a) };
-      return [s0, el, { x: el.x + side * L * Math.sin(a + 0.4 * burst), y: el.y + L * Math.cos(a + 0.4 * burst) }];
-    };
-    const [ls, le, lw] = arm(-1, 0), [rs, re, rw] = arm(1, 2.1);
-    const hipL = { x: cx - T * 0.25, y: hy }, hipR = { x: cx + T * 0.25, y: hy };
-    const leg = h => [{ x: h.x, y: h.y + T * 0.8 }, { x: h.x, y: h.y + T * 1.55 }];
-    const [lk, la] = leg(hipL), [rk, ra] = leg(hipR);
-    for (const p of [{ x: cx, y: sh.y - T * 0.42 }, ls, rs, le, re, lw, rw, hipL, hipR, lk, rk, la, ra]) pts.push(p.x / vw, p.y / vh, 0.9);
-    onSkeleton('front', { vw, vh, fov: 67, l: pts, fps: 30, inf: 0, age: 0 });
+    const N = Math.max(1, Math.min(6, +Q.get('people') || 1)), people = [];   // &people=3: more stand-in figures
+    for (let n = 0; n < N; n++) {
+      const u = t + n * 37.7, pts = [];
+      const T = (n ? 62 : 80) + 28 * Math.sin(u * 0.11 + n);          // torso length in pixels: nearer / further
+      const cx = N > 1 ? vw * ((n + 0.5) / N + 0.07 * Math.sin(u * 0.13)) : vw * (0.5 + 0.3 * Math.sin(t * 0.07)), hy = 300;
+      const sh = { x: cx, y: hy - T };
+      const arm = (side, ph) => {                                      // one arm sweeping up and down, in bursts
+        const burst = Math.max(0, Math.sin(u * 0.5 + ph)), a = -0.2 + 1.5 * (0.5 + 0.5 * Math.sin(u * 0.33 + ph * 2)) + 0.5 * burst * Math.sin(u * 5 + ph);
+        const s0 = { x: cx + side * T * 0.36, y: sh.y }, L = T * 0.62;
+        const el = { x: s0.x + side * L * Math.sin(a) * 0.9, y: s0.y + L * Math.cos(a) };
+        return [s0, el, { x: el.x + side * L * Math.sin(a + 0.4 * burst), y: el.y + L * Math.cos(a + 0.4 * burst) }];
+      };
+      const [ls, le, lw] = arm(-1, 0), [rs, re, rw] = arm(1, 2.1);
+      const hipL = { x: cx - T * 0.25, y: hy }, hipR = { x: cx + T * 0.25, y: hy };
+      const leg = (h, ph) => { const sw = 0.12 * T * Math.sin(u * 1.7 + ph); return [{ x: h.x + sw, y: h.y + T * 0.8 }, { x: h.x + sw * 1.6, y: h.y + T * 1.55 }]; };
+      const [lk, la] = leg(hipL, 0), [rk, ra] = leg(hipR, 3.14);
+      for (const p of [{ x: cx, y: sh.y - T * 0.42 }, ls, rs, le, re, lw, rw, hipL, hipR, lk, rk, la, ra]) pts.push(p.x / vw, p.y / vh, 0.9);
+      people.push(pts);
+    }
+    onSkeleton('front', { vw, vh, fov: 67, l: people[0], p: people, fps: 30, inf: 0, age: 0 });
   }, 33);
 }
 function keepAwake() { navigator.wakeLock?.request('screen').catch(() => {}); }
