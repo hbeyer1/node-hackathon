@@ -12,6 +12,9 @@ test('settings are allowlisted, bounded, and reject malformed values', () => {
     { bassVolume: 100, look: 1 });
   assert.deepEqual(validPatch({ bassVolume: NaN, look: 0.5, sound: Infinity }, state()), {});
   assert.deepEqual(validPatch(null, state()), {});
+  assert.deepEqual(validPatch({ silhouetteFilled: false }, state()), { silhouetteFilled: false });
+  assert.deepEqual(validPatch({ silhouetteFilled: 'false' }, state()), {});
+  assert.deepEqual(validPatch({ silhouetteFilled: 1 }, state()), {});
 });
 
 test('host deduplicates two relay copies and ignores reordered/expired/wrong-session commands', t => {

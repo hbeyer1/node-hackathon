@@ -19,7 +19,9 @@ Everything joins the single shared **node** room automatically — no code entry
 Keep just one sound/visual screen open so multiple screens do not play the same music.
 
 The remote chooses any background and instrument, switches Bass on/off,
-and adjusts bass volume from silent to the normal configured level. It stays silent and requests no camera.
+adjusts bass volume from silent to the normal configured level, and switches the silhouette between
+**Filled** (default) and the original **Lines**. The screen has the same silhouette control;
+`?role=demo&silhouette=lines` starts with Lines. The remote stays silent and requests no camera.
 The room screen still needs one local tap/key press to allow sound; a network command cannot bypass
 the browser's audio permission.
 
