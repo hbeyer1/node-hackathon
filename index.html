@@ -262,8 +262,7 @@ const LOOKS = [
   // they left; they bend a white light seen through them. Moving arms make no waves themselves: they pull
   // the rings and the light towards them (rings, orb, refr).
   { name: 'Sonic', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true },
-  { name: 'Sonic no X', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, noX: true },                 // without the two lines across the chest
-  { name: 'Sonic plain', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, noX: true, plain: true },   // also no swelling at the joints
+  { name: 'Sonic smooth', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, plain: true },   // the same, with the body as one smooth surface
   { name: 'Glass', liquid: true, hand: 1.0, wave: 1.0, bubble: 0, fill: 0.2, drops: 0.3 },
   { name: 'Water', liquid: true, hand: 0.3, wave: 1.7, bubble: 0, fill: 0, drops: 2.2 },
   { name: 'Pulse', liquid: true, hand: 1.0, wave: 1.2, bubble: 1, fill: 1, drops: 0 },
@@ -1025,7 +1024,7 @@ uniform float uBg;              // 1 = waves run over a field of the two harmony
 uniform float uHist[32];        // recent loudness, newest first, 12 samples a second
 uniform vec3 uHP[2];            // each hand's pinch point and how strongly it radiates
 uniform vec4 uRip[4];           // one-off rings from notes: x, y, age, amplitude
-uniform float uPlain;           // 1 = limbs of even width, no swelling at the joints
+uniform float uPlain;           // 1 = the body is one smooth surface
 out vec4 o;
 float sdSeg(vec2 p, vec2 a, vec2 b) {
   vec2 pa = p - a, ba = b - a;
@@ -1034,10 +1033,15 @@ float sdSeg(vec2 p, vec2 a, vec2 b) {
 float handH(vec2 p, int k) {
   vec3 hd = uHand[k];
   if (hd.y < 0.01) return 0.;
-  float acc = 0., near = 99.;
-  for (int i = 0; i < ${NSEG}; i++) { vec4 s = uSeg[k * ${NSEG} + i]; float e = sdSeg(p, s.xy, s.zw) / hd.x; near = min(near, e); acc += exp(-22. * e); }
-  // added up, the bones swell where they meet (the joints); taking just the nearest bone keeps every limb one even width
-  float d = uPlain > 0. ? near : -log(max(acc, 1e-9)) / 22.;
+  float acc = 0., soft = 0.;
+  for (int i = 0; i < ${NSEG}; i++) {
+    vec4 s = uSeg[k * ${NSEG} + i]; float e = sdSeg(p, s.xy, s.zw) / hd.x;
+    acc += exp(-22. * e); soft += exp(-e * e * 11.);
+  }
+  // Smooth: every bone is a soft mound with no crease along it, and the mounds add up, so the chest fills in
+  // and the whole body is one rounded surface without lines, dimples or joints
+  if (uPlain > 0.) return smoothstep(0.0, 1.0, 1. - exp(-soft * 1.2)) * hd.y;
+  float d = -log(max(acc, 1e-9)) / 22.;
   return (1. - smoothstep(0.0, 0.25, d)) * hd.y;
 }
 // The "room" the liquid reflects: dark straight ahead, slow bands of light around, two soft key lights.
@@ -1265,8 +1269,7 @@ function frame(now) {
     if (n > 1) return;
     for (let i = 0; i < NSEG; i++) {
       const sg = BODY_SEGS[i], o = (n * NSEG + i) * 4;
-      const cross = LOOKS[lookIdx].noX && (i === 4 || i === 5);   // the two lines across the chest that make the X
-      if (!sg || cross || Math.min(f[sg[0]].v, f[sg[1]].v) < SEEN) { segBuf.set([9, 9, 9, 9], o); continue; }
+      if (!sg || Math.min(f[sg[0]].v, f[sg[1]].v) < SEEN) { segBuf.set([9, 9, 9, 9], o); continue; }
       const pa = toGL(f[sg[0]].x, f[sg[0]].y), pb = toGL(f[sg[1]].x, f[sg[1]].y);
       segBuf.set([pa[0], pa[1], pb[0], pb[1]], o);
     }
