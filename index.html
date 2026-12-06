@@ -268,11 +268,8 @@ const LOOKS = [
   { name: 'Caustics', liquid: true, prog: 'caustic', drops: 1.2 },
   { name: 'Orb', liquid: false },
   // Silhouettes: everyone tracked (up to six) is a soft, out-of-focus body, as if seen through frosted glass.
-  // sil = the design in the shader; fade = how quickly the smear a body leaves behind disappears (per frame).
-  { name: 'Frost',  liquid: true, prog: 'sil', sil: 0, fade: 0.10, light: true },   // dark body on a pale page
-  { name: 'Ghosts', liquid: true, prog: 'sil', sil: 1, fade: 0.035, light: true },  // grey bodies with long smears of where they were
-  { name: 'Heat',   liquid: true, prog: 'sil', sil: 2, fade: 0.06, light: true },   // deep blue body with a glowing edge on the harmony colours
-  { name: 'Aura',   liquid: true, prog: 'sil', sil: 3, fade: 0.05 },                // a body of light with a coloured halo, on black
+  // fade = how quickly the smear a body leaves behind disappears (per frame).
+  { name: 'Silhouette', liquid: true, prog: 'sil', fade: 0.06, light: true },   // deep blue bodies with a glowing edge on the Sonic colours
 ];
 let lookIdx = Math.max(0, LOOKS.findIndex(l => l.name.toLowerCase() === (new URLSearchParams(location.search).get('look') || '').toLowerCase()));
 const SOUND_MODES = ['Room', ...ZONES.map(z => z.name)];   // 'Room' = by where you stand; the others fix one
@@ -1119,11 +1116,11 @@ void main() {
 }`;
 // Silhouettes. The bodies are drawn small and flat on a hidden canvas (drawSil) and arrive here as a picture:
 // red = where the bodies are now, green = where they have been lately. Blurring that picture gives the
-// out-of-focus look; each design then colours it differently.
+// out-of-focus look.
 const SIL_FRAG = `#version 300 es
 precision highp float;
 precision highp sampler2D;
-uniform vec2 uRes; uniform float uTime, uLevel, uStyle;
+uniform vec2 uRes; uniform float uTime, uLevel;
 uniform vec3 uColA, uColB;
 uniform sampler2D uSil; uniform vec2 uSilTexel;
 out vec4 o;
@@ -1148,29 +1145,18 @@ void main() {
   float body = smoothstep(0.12, 0.8, a.r), halo = b.r, trail = smoothstep(0.06, 0.7, max(b.g, a.g));
   float grain = (hash(gl_FragCoord.xy + fract(uTime) * 61.) - 0.5) * 0.035;
   vec3 col;
-  if (uStyle < 0.5) {            // Frost: a dark figure behind milky glass
-    vec3 bg = vec3(0.94, 0.935, 0.92) - 0.10 * dot(p, p) + 0.03 * un;
-    bg = mix(bg, bg * (0.75 + 0.5 * mix(uColA, uColB, 0.5 + 0.5 * p.x)), 0.07);       // a breath of the harmony colour
-    float dark = clamp(body * 0.93 + halo * 0.30 + trail * 0.16, 0., 0.97);
-    col = mix(bg, vec3(0.035, 0.035, 0.045), dark);
-  } else if (uStyle < 1.5) {     // Ghosts: lighter figures, long smears where they moved
-    vec3 bg = vec3(0.95, 0.955, 0.96) - 0.07 * dot(p, p);
-    float dark = clamp(body * 0.74 + halo * 0.18 + trail * 0.42, 0., 0.9);
-    col = mix(bg, vec3(0.06, 0.065, 0.08), dark);
-  } else if (uStyle < 2.5) {     // Heat: the harmony colours fill the page, the figure is deep blue with a glowing edge
-    float w = 0.5 + 0.5 * sin(p.x * 1.6 + 0.8 * sin(p.y * 1.3 + uTime * 0.11) + uTime * 0.07);
-    vec3 bg = mix(uColA, uColB, smoothstep(0.1, 0.9, w)) * 1.05 + 0.10;
-    bg = mix(bg, vec3(1.), 0.18 * exp(-dot(p - vec2(0.25, 0.1), p - vec2(0.25, 0.1)) * 3.));
-    vec3 hot = mix(uColB, vec3(1., 0.1, 0.35), 0.55) * 1.3;
-    vec3 deep = vec3(0.02, 0.0, 0.32) + 0.10 * uColA.zxy;
-    col = mix(bg, hot, clamp(trail * 0.75 + halo * (0.5 + 0.6 * uLevel), 0., 1.));    // glow and smears
-    col = mix(col, deep, body * 0.97);
-  } else {                       // Aura: a figure of light on black, wrapped in the harmony colours
-    vec3 bg = vec3(0.012, 0.014, 0.03) + 0.05 * uColA * exp(-dot(p, p) * 2.);
-    col = bg + uColA * halo * (0.9 + 0.8 * uLevel) + uColB * trail * 0.55;
-    col = mix(col, vec3(0.97, 0.96, 1.), body * 0.9);
-    col = 1. - exp(-col * 1.4);
-  }
+  // the background is the Sonic look's: the two harmony colours swirling in a soft-edged circle on a white
+  // page, lighter towards the middle, the circle swelling with the sound
+  float swirl = 0.5 + 0.5 * sin(p.x * 3.2 + uTime * 0.31 + 1.6 * sin(p.y * 3.7 - uTime * 0.23) + atan(p.y, p.x));
+  vec3 field = mix(uColA, uColB, smoothstep(0.15, 0.85, swirl));
+  field = mix(field, vec3(1.), 0.25 * exp(-dot(p, p) * 5.)) * 1.5;
+  float Rc = 0.43 + 0.07 * uLevel;
+  vec3 bg = mix(vec3(1.), 1. - exp(-field * 1.25), smoothstep(Rc * 1.22, Rc * 0.6, length(p)));
+  // the bodies: deep blue, with a hot glowing edge and smears where they moved
+  vec3 hot = mix(uColB, vec3(1., 0.1, 0.35), 0.55) * 1.3;
+  vec3 deep = vec3(0.02, 0.0, 0.32) + 0.10 * uColA.zxy;
+  col = mix(bg, hot, clamp(trail * 0.75 + halo * (0.5 + 0.6 * uLevel), 0., 1.));
+  col = mix(col, deep, body * 0.97);
   o = vec4(col + grain, 1.);
 }`;
 // Sunlight bouncing off pool water onto a ceiling: a slowly drifting net of light whose bright threads sit
@@ -1381,7 +1367,7 @@ function frame(now) {
     if (look.liquid) {
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, simOK ? simTex[simCur] : null);
       gl.uniform1i(P.u('uSim'), 0); gl.uniform2f(P.u('uSimTexel'), 1 / (simW || 1), 1 / (simH || 1));
-      if (silTexel) { gl.uniform1i(P.u('uSil'), 1); gl.uniform2fv(P.u('uSilTexel'), silTexel); gl.uniform1f(P.u('uStyle'), look.sil); }
+      if (silTexel) { gl.uniform1i(P.u('uSil'), 1); gl.uniform2fv(P.u('uSilTexel'), silTexel); }
       if (!look.prog) {
         gl.uniform4f(P.u('uLook'), look.hand, simOK ? look.wave : 0, look.bubble, look.fill);
         gl.uniform2f(P.u('uSonic'), look.orb || 0, look.refr || 0);
