@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Body tracking</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #fff; overflow: hidden;
+    font: 14px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  #stage { position: fixed; inset: 0; }
+  video, canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  video { object-fit: cover; opacity: 0.45; }
+  .mirror { transform: scaleX(-1); }
+  #hud { position: fixed; left: 12px; top: calc(12px + env(safe-area-inset-top)); white-space: pre;
+    background: rgba(0, 0, 0, 0.55); padding: 8px 10px; border-radius: 8px; pointer-events: none; }
+  #msg { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    text-align: center; padding: 24px; font-size: 18px; background: #000; }
+  #msg.hidden { display: none; }
+  #bar { position: fixed; left: 0; right: 0; bottom: calc(12px + env(safe-area-inset-bottom)); display: flex;
+    gap: 8px; justify-content: center; }
+  button { font: inherit; color: #fff; background: rgba(40, 40, 40, 0.8); border: 1px solid #555;
+    border-radius: 999px; padding: 8px 14px; }
+</style>
+</head>
+<body>
+<div id="stage"><video id="video" playsinline muted></video><canvas id="canvas"></canvas></div>
+<div id="hud"></div>
+<div id="bar"><button id="flip">Flip camera</button><button id="modelBtn"></button><button id="videoBtn">Video: on</button></div>
+<div id="msg">Loading…</div>
+
+<script type="module">
+// Minimal body tracking: camera → MediaPipe Pose Landmarker → skeleton on a canvas.
+// Nothing else on purpose. Other code can read the latest result from window.pose or listen for 'pose' events.
+//
+// Options in the link:  ?model=lite|full|heavy   (lite is fastest, heavy most accurate)
+//                       ?facing=user|environment (front or back camera)
+//                       ?smooth=0                (turn smoothing off)
+//                       ?cpu=1                   (run on the CPU instead of the GPU)
+import { PoseLandmarker, FilesetResolver } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs';
+
+const WASM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
+const MODEL = m => `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${m}/float16/latest/pose_landmarker_${m}.task`;
+const MODELS = ['lite', 'full', 'heavy'];
+
+const q = new URLSearchParams(location.search);
+let model = MODELS.includes(q.get('model')) ? q.get('model') : 'lite';
+let facing = q.get('facing') === 'environment' ? 'environment' : 'user';
+const SMOOTH = q.get('smooth') !== '0';
+const $ = id => document.getElementById(id);
+const video = $('video'), canvas = $('canvas'), g = canvas.getContext('2d');
+const say = t => { $('msg').textContent = t || ''; $('msg').classList.toggle('hidden', !t); };
+
+// The 33 landmarks, and which ones to join with lines (face points are drawn as dots only).
+const BONES = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24],
+  [23, 25], [25, 27], [24, 26], [26, 28], [27, 29], [29, 31], [27, 31], [28, 30], [30, 32], [28, 32],
+  [15, 17], [15, 19], [15, 21], [16, 18], [16, 20], [16, 22]];
+const SEEN = 0.5;   // below this visibility a point is treated as hidden
+
+// One Euro filter: removes jitter when a point is still, adds almost no lag when it moves fast.
+class OneEuro {
+  constructor(minCutoff = 1.5, beta = 0.6) { this.mc = minCutoff; this.beta = beta; this.x = null; this.dx = 0; }
+  step(x, dt) {
+    if (this.x === null) { this.x = x; return x; }
+    const a = (cut) => { const r = 2 * Math.PI * cut * dt; return r / (r + 1); };
+    const dx = (x - this.x) / dt;
+    this.dx += a(1) * (dx - this.dx);
+    this.x += a(this.mc + this.beta * Math.abs(this.dx)) * (x - this.x);
+    return this.x;
+  }
+}
+let filters = null;
+const resetFilters = () => { filters = Array.from({ length: 33 }, () => [new OneEuro(), new OneEuro(), new OneEuro()]); };
+
+let landmarker = null, loading = false;
+async function loadModel() {
+  loading = true; say(`Loading ${model} model…`);
+  $('modelBtn').textContent = 'Model: ' + model;
+  const files = await FilesetResolver.forVisionTasks(WASM);
+  const make = delegate => PoseLandmarker.createFromOptions(files, {
+    baseOptions: { modelAssetPath: MODEL(model), delegate },
+    runningMode: 'VIDEO', numPoses: 1,
+    minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5,
+  });
+  const old = landmarker;
+  try { landmarker = await make(q.get('cpu') ? 'CPU' : 'GPU'); }
+  catch (e) { console.warn('GPU failed, using CPU', e); landmarker = await make('CPU'); }
+  old?.close();
+  resetFilters(); loading = false; say('');
+}
+
+let stream = null;
+async function openCamera() {
+  stream?.getTracks().forEach(t => t.stop());
+  // A small picture is enough: the model looks at 256×256 anyway, and small frames upload faster.
+  stream = await navigator.mediaDevices.getUserMedia({ audio: false,
+    video: { facingMode: facing, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } } });
+  video.srcObject = stream;
+  await video.play();
+  video.classList.toggle('mirror', facing === 'user');
+  canvas.classList.toggle('mirror', facing === 'user');
+  resetFilters();
+}
+
+// timing
+let lastT = 0, fps = 0, ms = 0, lastVideoTime = -1;
+window.pose = null;
+
+function frame() {
+  (video.requestVideoFrameCallback ? cb => video.requestVideoFrameCallback(cb) : requestAnimationFrame)(frame);
+  if (!landmarker || loading || video.readyState < 2 || video.currentTime === lastVideoTime) return;
+  lastVideoTime = video.currentTime;
+  const now = performance.now(), dt = Math.max((now - lastT) / 1000, 1e-3);
+  const t0 = performance.now();
+  const res = landmarker.detectForVideo(video, now);
+  ms += (performance.now() - t0 - ms) * 0.1;
+  if (lastT) fps += (1 / dt - fps) * 0.1;
+  lastT = now;
+
+  let pts = res.landmarks[0] || null;
+  if (pts && SMOOTH) pts = pts.map((p, i) => ({
+    x: filters[i][0].step(p.x, dt), y: filters[i][1].step(p.y, dt), z: filters[i][2].step(p.z, dt), visibility: p.visibility }));
+  if (!pts) resetFilters();
+  // x and y run 0 to 1 across the camera picture; world is in metres around the hips
+  window.pose = pts ? { t: now, landmarks: pts, world: res.worldLandmarks[0] } : null;
+  window.dispatchEvent(new CustomEvent('pose', { detail: window.pose }));
+  draw(pts);
+  $('hud').textContent = `${fps.toFixed(0)} fps · ${ms.toFixed(1)} ms per frame\n` +
+    `model ${model} · camera ${video.videoWidth}×${video.videoHeight}\n` + (pts ? 'body found' : 'no body');
+}
+
+function draw(pts) {
+  const dpr = Math.min(devicePixelRatio || 1, 2), W = canvas.clientWidth, H = canvas.clientHeight;
+  if (canvas.width !== W * dpr || canvas.height !== H * dpr) { canvas.width = W * dpr; canvas.height = H * dpr; }
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  if (!pts) return;
+  // the video is shown cropped to fill the screen ("cover"), so map points the same way
+  const s = Math.max(W / video.videoWidth, H / video.videoHeight);
+  const ox = (W - video.videoWidth * s) / 2, oy = (H - video.videoHeight * s) / 2;
+  const X = p => ox + p.x * video.videoWidth * s, Y = p => oy + p.y * video.videoHeight * s;
+  g.lineCap = 'round'; g.lineWidth = 4; g.strokeStyle = '#3df';
+  for (const [a, b] of BONES) {
+    if (pts[a].visibility < SEEN || pts[b].visibility < SEEN) continue;
+    g.beginPath(); g.moveTo(X(pts[a]), Y(pts[a])); g.lineTo(X(pts[b]), Y(pts[b])); g.stroke();
+  }
+  pts.forEach((p, i) => {
+    if (p.visibility < SEEN) return;
+    g.fillStyle = i <= 10 ? '#fff' : i % 2 ? '#fc3' : '#f5a';   // face white, left side yellow, right side pink
+    g.beginPath(); g.arc(X(p), Y(p), i <= 10 ? 2.5 : 5, 0, 7); g.fill();
+  });
+}
+
+$('flip').onclick = async () => { facing = facing === 'user' ? 'environment' : 'user'; try { await openCamera(); } catch (e) { say('Camera: ' + e.message); } };
+$('modelBtn').onclick = async () => { if (loading) return; model = MODELS[(MODELS.indexOf(model) + 1) % MODELS.length]; try { await loadModel(); } catch (e) { say('Model: ' + e.message); } };
+$('videoBtn').onclick = () => { const on = video.style.visibility === 'hidden'; video.style.visibility = on ? '' : 'hidden'; $('videoBtn').textContent = 'Video: ' + (on ? 'on' : 'off'); };
+
+try {
+  await Promise.all([loadModel(), openCamera()]);
+  frame();
+} catch (e) {
+  say((e.name === 'NotAllowedError' ? 'Camera permission was refused. Allow the camera and reload.' : 'Could not start: ' + e.message));
+}
+</script>
+</body>
+</html>
