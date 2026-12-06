@@ -42,8 +42,8 @@ Protocol tests (Node 22+): `node --test tests/room-control.test.mjs`.
   It starts on: a stronger centred sine, a mellow triangle an octave up, and a quiet, gently detuned
   stereo body above that. Only the higher layer spreads out; the chest-weight low end stays mono.
   This replaces the earlier nasal harmonic stack rather than simply making that stack louder.
-- **Piano** is the fourth instrument band, alongside Strings, Flute and Harp. Four soft, slightly
-  imperfect synthesized strings follow the current harmony. Select it with Sound on the screen or
+- **Piano** is the fourth instrument band, alongside Strings, Flute and Harp. Four recorded acoustic
+  piano keys follow the current harmony. Select it with Sound on the screen or
   Instrument on the remote; there is no separate piano switch.
 - **Sound: Piano** fixes the right hand to piano chords; **Sound: Room** follows the left-hand bands.
   In the camera-free demo, drag up/down to change register and left/right to steer the harmony.
@@ -51,8 +51,12 @@ Protocol tests (Node 22+): `node --test tests/room-control.test.mjs`.
 `config.js` has `subBass` (level, `body`, upper-body `width`, and envelopes) and `piano` (chord density).
 Set `subBass.body` to `0` for just the deep sine, or `width` to `0` for a centred upper layer too.
 No shimmer or tape effects are added
-to the live room. The existing pad keeps playing; piano chords sit above it. All sound remains Web Audio
-synthesis, not acoustic piano samples. New synthesis helpers live in `room-sound.js`.
+to the live room. The existing pad keeps playing; piano chords sit above it. Piano uses recorded Yamaha C5
+keys from Alexander Holm's Salamander Grand Piano ([CC BY 3.0](https://creativecommons.org/licenses/by/3.0/));
+see [sample credits](audio/piano/README.md). The 21 keys ship with the app (~1.4 MB), load before the screen
+starts, and are cached by the browser. No sample CDN or synthesized-piano fallback is used. If a download
+fails, the start screen reports it and lets you retry. Camera-only phones do not load piano recordings.
+The other instruments and bass still use Web Audio synthesis; helpers live in `room-sound.js`.
 
 To verify the additions, serve the repository and open `tests/room-sound.html`: deterministic offline
 renders check root/register preservation, bass silence/bounds/cleanup, small-speaker-filtered output,

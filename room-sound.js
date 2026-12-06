@@ -79,31 +79,57 @@ export function pianoVoicing(anchor, upper) {
   return upper.map(midi => midi + shift);
 }
 
-export function feltNote(ctx, destination, noiseBuffer, midi, velocity, t = ctx.currentTime) {
-  const frequency = hz(midi), envelope = ctx.createGain(), filter = ctx.createBiquadFilter();
-  envelope.gain.setValueAtTime(0, t);
-  envelope.gain.linearRampToValueAtTime(0.27 * velocity, t + 0.012);
-  envelope.gain.setTargetAtTime(0, t + 0.02, 0.95);
-  filter.type = 'lowpass'; filter.frequency.value = 1100 + velocity * 2100; filter.Q.value = 0.45;
-  filter.connect(envelope); envelope.connect(destination);
-  const sources = [];
-  // Two soft, imperfect strings and short-lived upper partials, not an FM bell.
-  for (const [ratio, cents, amp, decay] of [[1, -2, 0.33, 2.1], [1, 2, 0.33, 2.1], [2.001, 0, 0.19, 0.7], [3.008, 0, 0.07, 0.35]]) {
-    const oscillator = ctx.createOscillator(), partial = ctx.createGain();
-    oscillator.frequency.value = frequency * ratio; oscillator.detune.value = cents;
-    partial.gain.setValueAtTime(amp, t); partial.gain.setTargetAtTime(0, t + 0.02, decay);
-    oscillator.connect(partial); partial.connect(filter);
-    oscillator.start(t); oscillator.stop(t + 4.5); sources.push(oscillator);
-  }
-  const hammer = ctx.createBufferSource(), hammerTone = ctx.createBiquadFilter(), hammerGain = ctx.createGain();
-  hammer.buffer = noiseBuffer; hammerTone.type = 'bandpass'; hammerTone.frequency.value = 850; hammerTone.Q.value = 0.6;
-  hammerGain.gain.setValueAtTime(0.035 * velocity, t); hammerGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.055);
-  hammer.connect(hammerTone); hammerTone.connect(hammerGain); hammerGain.connect(envelope);
-  hammer.start(t); hammer.stop(t + 0.08); hammer.onended = () => { hammer.disconnect(); hammerTone.disconnect(); hammerGain.disconnect(); };
-  sources.at(-1).onended = () => { filter.disconnect(); envelope.disconnect(); sources.forEach(source => source.disconnect()); };
-}
+// Recorded Yamaha C5 keys: Salamander Grand Piano by Alexander Holm (CC BY 3.0).
+// The files ship with the app, so playback never depends on a sample CDN.
+export const PIANO_SAMPLES = [
+  [36, 'C2'], [39, 'Ds2'], [42, 'Fs2'], [45, 'A2'],
+  [48, 'C3'], [51, 'Ds3'], [54, 'Fs3'], [57, 'A3'],
+  [60, 'C4'], [63, 'Ds4'], [66, 'Fs4'], [69, 'A4'],
+  [72, 'C5'], [75, 'Ds5'], [78, 'Fs5'], [81, 'A5'],
+  [84, 'C6'], [87, 'Ds6'], [90, 'Fs6'], [93, 'A6'], [96, 'C7'],
+];
 
-export function feltChord(ctx, destination, noiseBuffer, anchor, upper, velocity, t = ctx.currentTime) {
-  const notes = pianoVoicing(anchor, upper);
-  notes.forEach((midi, i) => feltNote(ctx, destination, noiseBuffer, midi, velocity / Math.sqrt(notes.length), t + i * 0.012));
+export class AcousticPiano {
+  constructor(ctx) { this.ctx = ctx; this.buffers = new Map(); this.loading = null; }
+
+  load(fetchSample = fetch) {
+    if (this.loading) return this.loading;
+    const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 15000);
+    this.loading = Promise.all(PIANO_SAMPLES.map(async ([midi, file]) => {
+      const response = await fetchSample(new URL(`./audio/piano/${file}.mp3`, import.meta.url), { signal: controller.signal });
+      if (!response.ok) throw new Error(`Piano sample: HTTP ${response.status}`);
+      return [midi, await this.ctx.decodeAudioData(await response.arrayBuffer())];
+    })).then(entries => {
+      this.buffers = new Map(entries); // Do not start with a partially loaded keyboard.
+      return this;
+    }).catch(error => {
+      controller.abort(); this.loading = null; // A failed download can be retried from Start.
+      throw new Error('Piano could not load. Check your connection and try again.', { cause: error });
+    }).finally(() => clearTimeout(timeout));
+    return this.loading;
+  }
+
+  note(destination, midi, velocity, t = this.ctx.currentTime) {
+    if (!this.buffers.size || velocity <= 0) return false;
+    const key = [...this.buffers.keys()].reduce((best, candidate) =>
+      Math.abs(candidate - midi) < Math.abs(best - midi) ? candidate : best);
+    const source = this.ctx.createBufferSource(), envelope = this.ctx.createGain();
+    source.buffer = this.buffers.get(key);
+    source.playbackRate.value = 2 ** ((midi - key) / 12);
+    const duration = Math.min(6, source.buffer.duration / source.playbackRate.value);
+    const level = 0.55 * Math.min(1, velocity), end = t + duration;
+    envelope.gain.setValueAtTime(0, t);
+    envelope.gain.linearRampToValueAtTime(level, t + 0.005);
+    envelope.gain.setValueAtTime(level, end - Math.min(0.5, duration / 4));
+    envelope.gain.exponentialRampToValueAtTime(0.0001, end);
+    source.connect(envelope); envelope.connect(destination);
+    source.onended = () => { source.disconnect(); envelope.disconnect(); };
+    source.start(t); source.stop(end);
+    return true;
+  }
+
+  chord(destination, anchor, upper, velocity, t = this.ctx.currentTime) {
+    const notes = pianoVoicing(anchor, upper);
+    notes.forEach((midi, i) => this.note(destination, midi, velocity / Math.sqrt(notes.length), t + i * 0.012));
+  }
 }
