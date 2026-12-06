@@ -2,13 +2,17 @@
 // Distances are in torso lengths (shoulder line to hip line), so they don't change with distance to the phone.
 // Heights run 0 (arm hanging) … ~0.5 (shoulder height) … 1 (straight up).
 export const CONFIG = {
-  build: 17,           // shown on the readouts next to the page's own number; raise both together
+  build: 18,           // shown on the readouts next to the page's own number; raise both together
   // ---- several people in the room ----
   // The person nearest the phone (the one who looks biggest) leads: full loudness, and their gestures count.
   // Everyone else plays quietly in the background with their own voice and instrument.
   people: {
     on: true,          // false = follow one person only, as before
     max: 6,            // most people at once (the model finds at most 6)
+    mains: 2,          // how many of the nearest people are drawn full size; everyone else is a smaller, fainter silhouette
+    backSize: [0.4, 0.75], // size of a background silhouette: [furthest away, almost as near as the leader] (1 = full size)
+    backGlow: [0.3, 0.7],  // how strongly a background silhouette shows, same order (1 = as strong as a main figure)
+    spread: 0.3,       // how far left and right of the middle the figures stand on screen (0.5 = to the edges)
     backLevel: 0.25,   // loudness of everyone but the nearest person (0 = silent, 1 = as loud as the nearest)
     backGestures: false, // true = people in the background can also kick, crouch, record and steer the chords
     frontMargin: 0.2,  // someone must look this much bigger (0.2 = 20%) than the current nearest to take over

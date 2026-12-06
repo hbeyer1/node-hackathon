@@ -925,13 +925,13 @@ function applyArm(name, now) {
 }
 
 // ---------- WebGL orb ----------
-const NSEG = 26;   // capsule slots per figure in the shader (unused ones are parked far away)
+const NSEG = BODY_SEGS.length, NFIG = 6;   // capsules per figure, and how many figures the shader draws
 const gl = glc.getContext('webgl2', { antialias: false, alpha: false });
 const FRAG = `#version 300 es
 precision highp float;
 uniform vec2 uRes; uniform float uTime, uLevel;
-uniform vec4 uSeg[${NSEG * 2}];
-uniform vec3 uHand[2];          // thickness, visibility, protrusion of each figure
+uniform vec4 uSeg[${NSEG * NFIG}];
+uniform vec3 uHand[${NFIG}];          // thickness, visibility, protrusion of each figure
 uniform vec3 uColA, uColB;
 uniform vec4 uRip[4];           // x, y, age, amplitude
 out vec4 o;
@@ -948,12 +948,16 @@ float handH(vec2 p, int k) {
   float d = -log(max(acc, 1e-9)) / 22.;
   return (1. - smoothstep(0.0, 0.25, d)) * hd.y;
 }
+// everyone on screen: the tallest bump at this point, and (hgt) how far it pushes out
+float figs(vec2 p, out float hgt) {
+  float mx = 0.; hgt = 0.;
+  for (int k = 0; k < ${NFIG}; k++) { float h = handH(p, k); mx = max(mx, h); hgt += h * uHand[k].z; }
+  return mx;
+}
 void main() {
   float m = min(uRes.x, uRes.y);
   vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / m;
-  float h0 = handH(p, 0), h1 = handH(p, 1);
-  float mask = max(h0, h1);
-  float hgt = h0 * uHand[0].z + h1 * uHand[1].z;
+  float hgt, mask = figs(p, hgt);
   for (int i = 0; i < 4; i++) {
     vec4 r = uRip[i];
     float d = length(p - r.xy) - r.z * 0.55;
@@ -1012,8 +1016,8 @@ const LIQUID_FRAG = `#version 300 es
 precision highp float;
 precision highp sampler2D;   // phones read textures at low precision by default, which rounds the waves away
 uniform vec2 uRes; uniform float uTime, uLevel;
-uniform vec4 uSeg[${NSEG * 2}];
-uniform vec3 uHand[2];
+uniform vec4 uSeg[${NSEG * NFIG}];
+uniform vec3 uHand[${NFIG}];
 uniform vec3 uColA, uColB;
 uniform sampler2D uSim; uniform vec2 uSimTexel;
 uniform vec4 uLook;             // hand, wave, bubble, fill
@@ -1036,6 +1040,12 @@ float handH(vec2 p, int k) {
   float d = -log(max(acc, 1e-9)) / 22.;
   return (1. - smoothstep(0.0, 0.25, d)) * hd.y;
 }
+// everyone on screen: the tallest bump at this point, and (hgt) how far it pushes out
+float figs(vec2 p, out float hgt) {
+  float mx = 0.; hgt = 0.;
+  for (int k = 0; k < ${NFIG}; k++) { float h = handH(p, k); mx = max(mx, h); hgt += h * uHand[k].z; }
+  return mx;
+}
 // The "room" the liquid reflects: dark straight ahead, slow bands of light around, two soft key lights.
 // It is looked up with the surface slope, so only tilted parts of the surface light up.
 float env(vec2 q) {
@@ -1048,9 +1058,9 @@ float env(vec2 q) {
 void main() {
   float m = min(uRes.x, uRes.y);
   vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / m, uv = gl_FragCoord.xy / uRes;
-  float h0 = handH(p, 0), h1 = handH(p, 1), hm = max(h0, h1);
+  float hgt, hm = figs(p, hgt);
   // analytic part of the surface: the hands, plus an optional lens in the middle that breathes with the sound
-  float A = (h0 * uHand[0].z + h1 * uHand[1].z) * uLook.x;
+  float A = hgt * uLook.x;
   float R = 0.15 + 0.12 * uLevel;
   A += uLook.z * 0.9 * (1. - smoothstep(0., R, length(p)));
   // The hands make no waves of their own: each one pulls the picture around it towards itself, like a lens,
@@ -1117,8 +1127,8 @@ const CAUSTIC_FRAG = `#version 300 es
 precision highp float;
 precision highp sampler2D;   // phones read textures at low precision by default, which rounds the waves away
 uniform vec2 uRes; uniform float uTime, uLevel;
-uniform vec4 uSeg[${NSEG * 2}];
-uniform vec3 uHand[2];
+uniform vec4 uSeg[${NSEG * NFIG}];
+uniform vec3 uHand[${NFIG}];
 uniform vec3 uColA, uColB;
 uniform sampler2D uSim;
 out vec4 o;
@@ -1134,6 +1144,12 @@ float handH(vec2 p, int k) {
   float d = -log(max(acc, 1e-9)) / 22.;
   return (1. - smoothstep(0.0, 0.45, d)) * hd.y;
 }
+// everyone on screen: the tallest bump at this point, and (hgt) how far it pushes out
+float figs(vec2 p, out float hgt) {
+  float mx = 0.; hgt = 0.;
+  for (int k = 0; k < ${NFIG}; k++) { float h = handH(p, k); mx = max(mx, h); hgt += h * uHand[k].z; }
+  return mx;
+}
 float field(vec2 p, float t) {
   vec2 q = p * 3.;
   q += 0.55 * vec2(sin(q.y * 1.3 + t * 0.5), cos(q.x * 1.1 - t * 0.4));
@@ -1145,7 +1161,7 @@ float threads(float v) { return exp(-abs(v) * 3.2); }
 void main() {
   float m = min(uRes.x, uRes.y);
   vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / m, uv = gl_FragCoord.xy / uRes;
-  float hm = max(handH(p, 0), handH(p, 1));
+  float hgt, hm = figs(p, hgt);
   float push = texture(uSim, uv).r * 5. + hm * 1.6;
   float t = uTime * (0.8 + uLevel * 0.6);
   // the three colours focus at slightly different scales: white cores, warm and cool edges
@@ -1214,7 +1230,7 @@ function hsl(h, s, l) { // -> [r,g,b] 0..1
   return [f(0), f(8), f(4)];
 }
 const colA = [0.19, 0.38, 1], colB = [0.5, 0.3, 1];
-const segBuf = new Float32Array(NSEG * 2 * 4), handBuf = new Float32Array(6), ripBuf = new Float32Array(16);
+const segBuf = new Float32Array(NSEG * NFIG * 4), handBuf = new Float32Array(NFIG * 3), ripBuf = new Float32Array(16);
 const ripples = []; // {x, y, t0, amp} in shader coords
 let level = 0, bodyVis = 0;
 const toGL = (x, y) => { const m = Math.min(W, H); return [(x - W / 2) / m, -(y - H / 2) / m]; };
@@ -1250,31 +1266,32 @@ function frame(now) {
   for (let i = 0; i < 3; i++) { colA[i] = lerp(colA[i], tgt[0][i], 0.08); colB[i] = lerp(colB[i], tgt[1][i], 0.08); }
 
   // the person's body pushes out of the orb, a little to the side they stand on
-  const S = 0.15 * m;
-  players.forEach((p, n) => {   // everyone's joints on screen; the shader draws the first two as figures
-    const pp = p.person, f = p.figPx;
+  const S = 0.15 * m, look0 = LOOKS[lookIdx];
+  // everyone is drawn: the nearest few (people.mains) full size, the rest smaller and fainter the further away they are
+  const PC = CFG.people, thick = (look0.liquid ? 0.8 : 1.3) * S / m, near0 = players[0].near || 1;
+  segBuf.fill(9); handBuf.fill(0);
+  players.forEach((p, n) => {
+    const pp = p.person, f = p.figPx, main = n < PC.mains, rel = clamp01((p.near || 0) / near0);
     p.vis = lerp(p.vis, pp.present && pp.fig ? 1 : 0, 0.1);
+    p.size = lerp(p.size ?? 1, main ? 1 : lerp(PC.backSize[0], PC.backSize[1], rel), 0.06);
+    p.glow = lerp(p.glow ?? 1, main ? 1 : lerp(PC.backGlow[0], PC.backGlow[1], rel), 0.06);
     if (pp.fig) {
-      const cx = W * (0.5 + 0.2 * (pp.y / WID * 2 - 1)), cy = H * 0.56;
-      pp.fig.forEach((v, i) => { const q = f[i]; q.x = lerp(q.x, cx + v.x * S, 0.5); q.y = lerp(q.y, cy + v.y * S, 0.5); q.v = v.v; });
+      const Sp = S * p.size, cx = W * (0.5 + PC.spread * (pp.y / WID * 2 - 1)), cy = H * 0.56 + (S - Sp) * 0.7;
+      pp.fig.forEach((v, i) => { const q = f[i]; q.x = lerp(q.x, cx + v.x * Sp, 0.5); q.y = lerp(q.y, cy + v.y * Sp, 0.5); q.v = v.v; });
     }
-    if (n > 1) return;
-    for (let i = 0; i < NSEG; i++) {
-      const sg = BODY_SEGS[i], o = (n * NSEG + i) * 4;
-      if (!sg || Math.min(f[sg[0]].v, f[sg[1]].v) < SEEN) { segBuf.set([9, 9, 9, 9], o); continue; }
+    if (n >= NFIG) return;
+    BODY_SEGS.forEach((sg, i) => {
+      if (Math.min(f[sg[0]].v, f[sg[1]].v) < SEEN) return;
       const pa = toGL(f[sg[0]].x, f[sg[0]].y), pb = toGL(f[sg[1]].x, f[sg[1]].y);
-      segBuf.set([pa[0], pa[1], pb[0], pb[1]], o);
-    }
-    handBuf.set([1.3 * S / m, p.vis, 0.6 + 0.8 * Math.max(p.arms.Right.level, p.arms.Left.level)], n * 3);
+      segBuf.set([pa[0], pa[1], pb[0], pb[1]], (n * NSEG + i) * 4);
+    });
+    handBuf.set([thick * p.size, p.vis * p.glow, 0.6 + 0.8 * Math.max(p.arms.Right.level, p.arms.Left.level)], n * 3);
   });
-  if (players.length < 2) { segBuf.fill(9, NSEG * 4); handBuf.set([0.02, 0, 0], 3); }
   bodyVis = players[0].vis;
   ripBuf.fill(0);
   ripples.forEach((r, i) => ripBuf.set([r.x, r.y, (now - r.t0) / 1000, r.amp], i * 4));
 
-  const look = LOOKS[lookIdx];
-  if (look.liquid) handBuf[0] = 0.8 * S / m;   // slimmer limbs read better as glass
-  if (players.length > 1) handBuf[3] = handBuf[0];
+  const look = look0;
   // loudness history for the rings, sampled 12 times a second
   for (histAcc += Math.min(now - histLast, 500), histLast = now; histAcc >= 1000 / 12; histAcc -= 1000 / 12) {
     hist.copyWithin(1, 0); hist[0] = level;
@@ -1362,7 +1379,7 @@ function drawUI() {
     });
     g.textAlign = 'start';
   }
-  players.forEach(p => { if (p.person.fig && p.vis > 0.5) [['Right', R_WR], ['Left', L_WR]].forEach(([k, wi]) => { // notes at the moving hands
+  players.slice(0, CFG.people.mains).forEach(p => { if (p.person.fig && p.vis > 0.5) [['Right', R_WR], ['Left', L_WR]].forEach(([k, wi]) => { // notes at the moving hands
     const n = p.voices[k]?.mainNote(), q = p.figPx[wi];
     if (p.arms[k].level < 0.12 || n == null) return;
     g.font = '600 22px system-ui, sans-serif'; g.fillStyle = 'rgba(255,255,255,.95)';
@@ -1655,7 +1672,7 @@ function onHubData(name, d) {
 // ---------- latency stats ----------
 // Shown at the top of every readout: the page's version and config.js's. If they differ, or are older than
 // expected, the browser is still holding an old copy.
-const BUILD = 17, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
+const BUILD = 18, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
 const stat = { fps: 0, infer: 0, age: null, frames: 0, t0: performance.now(), delegate: '-', lens: LENS };
 const ema = (old, v, k = 0.1) => old ? old + (v - old) * k : v;
 function updateHud() {
