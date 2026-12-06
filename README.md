@@ -67,8 +67,10 @@ Everything is measured against your own body (in torso lengths from the hips), s
 
 The **Look** button on the computer cycles the visual design; `&look=glass` etc. picks one in the link.
 
-- **Sonic** (default): clean rings travel out from the middle of a black screen, their height following the sound;
-  they bend a white light seen through them. Moving arms radiate their own rings, which cross and distort them.
+- **Sonic** (default): clean rings travel out from the middle of a soft circle of the harmony's two colours on a white
+  page, their height
+  following the sound;
+  they bend a white light seen through them. Moving arms pull the rings and the light towards them, like a lens.
 - **Glass**, **Water**, **Pulse**: a simulated water surface lit with glassy reflections and colour fringes; the
   wrists drag wakes through it.
 - **Caustics**: a drifting net of warm light, like sun off pool water.

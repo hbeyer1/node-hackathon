@@ -258,9 +258,9 @@ function zoneWeights(z) {
 //   fill: milky white body inside the figure            drops: ambient raindrops per second
 const LOOKS = [
   // Sonic: clean rings keep travelling out from the middle, their height following the sound as it was when
-  // they left; they bend a white light seen through them. Moving arms send out their own rings, which cross
-  // and distort the main ones (rings, orb, refr).
-  { name: 'Sonic', liquid: true, hand: 0.5, wave: 0.35, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3 },
+  // they left; they bend a white light seen through them. Moving arms make no waves themselves: they pull
+  // the rings and the light towards them (rings, orb, refr).
+  { name: 'Sonic', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true },
   { name: 'Glass', liquid: true, hand: 1.0, wave: 1.0, bubble: 0, fill: 0.2, drops: 0.3 },
   { name: 'Water', liquid: true, hand: 0.3, wave: 1.7, bubble: 0, fill: 0, drops: 2.2 },
   { name: 'Pulse', liquid: true, hand: 1.0, wave: 1.2, bubble: 1, fill: 1, drops: 0 },
@@ -800,6 +800,7 @@ void main() {
 // which makes disturbances travel outwards as waves; uSrc adds new disturbances (fingers, notes, drops).
 const SIM_FRAG = `#version 300 es
 precision highp float;
+precision highp sampler2D;   // phones read textures at low precision by default, which rounds the waves away
 uniform sampler2D uPrev; uniform vec2 uTexel; uniform float uAspect, uDamp;
 uniform vec4 uSrc[16];          // x, y (0..1), radius, strength
 uniform vec3 uObs[14];          // x, y, radius: things standing in the water (fingertips, palms)
@@ -826,6 +827,7 @@ void main() {
 }`;
 const LIQUID_FRAG = `#version 300 es
 precision highp float;
+precision highp sampler2D;   // phones read textures at low precision by default, which rounds the waves away
 uniform vec2 uRes; uniform float uTime, uLevel;
 uniform vec4 uSeg[${NSEG * 2}];
 uniform vec3 uHand[2];
@@ -834,6 +836,7 @@ uniform sampler2D uSim; uniform vec2 uSimTexel;
 uniform vec4 uLook;             // hand, wave, bubble, fill
 uniform vec2 uSonic;            // central light amount, how far the waves bend what is seen through them
 uniform float uRings;           // amount of travelling rings
+uniform float uBg;              // 1 = waves run over a field of the two harmony colours instead of black
 uniform float uHist[32];        // recent loudness, newest first, 12 samples a second
 uniform vec3 uHP[2];            // each hand's pinch point and how strongly it radiates
 uniform vec4 uRip[4];           // one-off rings from notes: x, y, age, amplitude
@@ -867,22 +870,19 @@ void main() {
   float A = (h0 * uHand[0].z + h1 * uHand[1].z) * uLook.x;
   float R = 0.15 + 0.12 * uLevel;
   A += uLook.z * 0.9 * (1. - smoothstep(0., R, length(p)));
+  // The hands make no waves of their own: each one pulls the picture around it towards itself, like a lens,
+  // so the rings bulge and the white light stretches out to a moving hand. pw is the pulled position.
+  vec2 pw = p;
   if (uRings > 0.) {
-    // main rings: a ring at distance r left the middle r / 0.45 seconds ago and carries that moment's loudness
-    float r = length(p);
+    for (int k = 0; k < 2; k++) {
+      vec2 v = p - uHP[k].xy;
+      pw += v * uHP[k].z * 1.5 * exp(-dot(v, v) / 0.1);
+    }
+    // a ring at distance r left the middle r / 0.45 seconds ago and carries that moment's loudness
+    float r = length(pw);
     float fi = min(r / 0.45 * 12., 30.);
     float loud = mix(uHist[int(fi)], uHist[int(fi) + 1], fract(fi));
-    float W_ = (0.22 + loud) * exp(-r * 1.1) * smoothstep(0.0, 0.08, r) * sin(r * 30. - uTime * 6. + hm * 2.5);
-    // each hand radiates too; where the two sets of rings cross they reshape each other
-    for (int k = 0; k < 2; k++) {
-      float d = length(p - uHP[k].xy);
-      W_ += uHP[k].z * exp(-d * 3.2) * smoothstep(0.0, 0.05, d) * sin(d * 30. - uTime * 6.);
-    }
-    for (int i = 0; i < 4; i++) {
-      float d = length(p - uRip[i].xy) - uRip[i].z * 0.5;
-      W_ += sin(d * 30.) * exp(-uRip[i].z * 1.6) * smoothstep(0.25, 0., abs(d)) * uRip[i].w * 0.6;
-    }
-    A += W_ * uRings * 0.22;
+    A += (0.22 + loud) * exp(-r * 1.1) * smoothstep(0.0, 0.1, r) * sin(r * 13. - uTime * 3.2 + hm * 1.5) * uRings * 1.0;
   }
   vec2 gA = vec2(dFdx(A), dFdy(A)) * m;
   // simulated waves
@@ -896,6 +896,15 @@ void main() {
   vec3 col = vec3(env(g * 0.91 + q), env(g + q), env(g * 1.09 + q));
   vec3 tint = mix(uColA, uColB, 0.5 + 0.5 * sin(p.x * 2.5 + p.y * 1.7 + uTime * 0.2));
   col *= mix(vec3(0.92, 0.96, 1.), tint * 1.5, 0.25);
+  if (uBg > 0.) {
+    // the coloured field, seen through the waves (so they bend it) and lit by their slopes
+    vec2 pc = pw + g * 0.35;
+    float swirl = 0.5 + 0.5 * sin(pc.x * 3.2 + uTime * 0.31 + 1.6 * sin(pc.y * 3.7 - uTime * 0.23) + atan(pc.y, pc.x));
+    vec3 field = mix(uColA, uColB, smoothstep(0.15, 0.85, swirl));
+    field = mix(field, vec3(1.), 0.25 * exp(-dot(pc, pc) * 5.));             // lighter towards the middle
+    field *= 1.5 * max(0.35, 1. + dot(g, vec2(-0.9, 1.1)));
+    col = field + col * 0.55;
+  }
   // milky body inside the hand, with the same colour split along its outline
   vec2 gm = vec2(dFdx(hm), dFdy(hm)) * m;
   float off = dot(gm, vec2(0.012, 0.006));
@@ -905,17 +914,25 @@ void main() {
   col = mix(col, vec3(0.9, 0.94, 1.) * (0.7 + 0.5 * col), body * uLook.w * 0.85);
   // the white light in the middle, seen through the waves
   float Ro = 0.12 + 0.08 * uLevel;
-  vec3 orb = smoothstep(Ro, Ro * 0.65, vec3(length(p + g * kk.r), length(p + g * kk.g), length(p + g * kk.b)));
+  vec3 orb = smoothstep(Ro, Ro * 0.65, vec3(length(pw + g * kk.r), length(pw + g * kk.g), length(pw + g * kk.b)));
   col = max(col, orb * 0.97 * uSonic.x);
   // faint glow under the surface so it never goes completely dead
   col += vec3(0.015, 0.03, 0.08) * hm * uLook.x;
-  col *= 1. - 0.35 * smoothstep(0.3, 1.1, length(p));
-  o = vec4(1. - exp(-col * 1.25), 1.);
+  if (uBg == 0.) col *= 1. - 0.35 * smoothstep(0.3, 1.1, length(p));
+  vec3 outc = 1. - exp(-col * 1.25);
+  if (uBg > 0.) {
+    // the colour is a soft-edged circle on a white page; it swells with the sound, hands pull its edge, and
+    // the figure stays visible where it reaches outside
+    float Rc = 0.43 + 0.07 * uLevel;
+    outc = mix(vec3(1.), outc, max(smoothstep(Rc * 1.22, Rc * 0.6, length(pw)), hm * 0.88));
+  }
+  o = vec4(outc, 1.);
 }`;
 // Sunlight bouncing off pool water onto a ceiling: a slowly drifting net of light whose bright threads sit
 // where a wave field crosses zero. The simulated ripples and the hands push that field around.
 const CAUSTIC_FRAG = `#version 300 es
 precision highp float;
+precision highp sampler2D;   // phones read textures at low precision by default, which rounds the waves away
 uniform vec2 uRes; uniform float uTime, uLevel;
 uniform vec4 uSeg[${NSEG * 2}];
 uniform vec3 uHand[2];
@@ -1080,7 +1097,7 @@ function frame(now) {
     if (on && pv) { const sp = Math.hypot(q.x - pv.x, q.y - pv.y) / m; if (sp > 0.002) splash(q.x, q.y, 0.022, Math.min(sp * 5, 0.35) * (look.rings ? 0.4 : 1)); }
     wristPrev[hi] = on ? { x: q.x, y: q.y } : null;
     const [gx, gy] = toGL(q.x, q.y);
-    hpBuf.set([gx, gy, on ? bodyVis * (0.12 + 0.88 * arms[k].level) : 0], hi * 3);
+    hpBuf.set([gx, gy, on ? bodyVis * (0.25 + 0.75 * arms[k].level) : 0], hi * 3);
   });
   if (tap.down) {   // playing by touch: the finger is the right hand
     splash(tap.x, tap.y, 0.02, 0.2);
@@ -1116,7 +1133,7 @@ function frame(now) {
       if (!look.prog) {
         gl.uniform4f(P.u('uLook'), look.hand, simOK ? look.wave : 0, look.bubble, look.fill);
         gl.uniform2f(P.u('uSonic'), look.orb || 0, look.refr || 0);
-        gl.uniform1f(P.u('uRings'), look.rings || 0);
+        gl.uniform1f(P.u('uRings'), look.rings || 0); gl.uniform1f(P.u('uBg'), look.bg || 0);
         gl.uniform1fv(P.u('uHist[0]'), hist); gl.uniform3fv(P.u('uHP[0]'), hpBuf); gl.uniform4fv(P.u('uRip[0]'), ripBuf);
       }
     } else gl.uniform4fv(P.u('uRip[0]'), ripBuf);
@@ -1129,7 +1146,7 @@ function drawUI() {
   g.clearRect(0, 0, W, H);
   g.textBaseline = 'middle'; g.textAlign = 'start';
   if (role === 'cam') return drawCamOverlay();
-  const dark = LOOKS[lookIdx].liquid;
+  const dark = isDark();
   if (harmony.voicing) { // the chord that is sounding
     g.textAlign = 'center'; g.font = '600 15px system-ui, sans-serif'; g.fillStyle = dark ? 'rgba(220,230,255,.55)' : 'rgba(26,26,46,.5)';
     g.fillText(CHORDS[harmony.key].name, W / 2, 30);
@@ -1173,7 +1190,7 @@ function drawUI() {
 // Top-down map of the room: instrument zones from front to back, the phones, and where the person stands.
 function drawRoomMap() {
   const s = Math.min(230 / LEN, 115 / WID), w = LEN * s, h = WID * s, x0 = 16, y0 = H - 70 - h;
-  g.fillStyle = LOOKS[lookIdx].liquid ? 'rgba(225,232,245,.8)' : 'rgba(255,255,255,.65)'; g.fillRect(x0 - 8, y0 - 24, w + 92, h + 44);
+  g.fillStyle = isDark() ? 'rgba(225,232,245,.8)' : 'rgba(255,255,255,.65)'; g.fillRect(x0 - 8, y0 - 24, w + 92, h + 44);
   g.font = '9px ui-monospace, Menlo, monospace';
   g.fillStyle = '#334'; g.fillText('front', x0, y0 - 12);
   g.textAlign = 'end'; g.fillText('back', x0 + w, y0 - 12);
@@ -1387,7 +1404,8 @@ function updateHud() {
   const w = mixWeights(), mix = ZONES.map((z, i) => w[i] > 0.04 ? `${z.name} ${(w[i] * 100).toFixed(0)}%` : null).filter(Boolean).join(' / ');
   const personLine = (person.present ? `person     z ${person.z.toFixed(1)} m · y ${person.y.toFixed(1)} m · arms from ${person.primary}\n`
                                      : 'person     nobody seen\n') + `sound      ${mix}${soundMode ? ' (fixed)' : ''}\n`;
-  const chordLine = `harmony    ${harmony.voicing ? CHORDS[harmony.key].name + ' · bar ' + harmony.bar : '–'} · steering ${(harmony.target * 100).toFixed(0)}% (${tap.down ? 'touch' : person.steer})\n`;
+  const chordLine = `harmony    ${harmony.voicing ? CHORDS[harmony.key].name + ' · bar ' + harmony.bar : '–'} · steering ${(harmony.target * 100).toFixed(0)}% (${tap.down ? 'touch' : person.steer})\n` +
+    `look       ${LOOKS[lookIdx].name} · water simulation ${simOK ? 'on' : 'not supported on this device'}\n`;
   const camLines = `camera     ${video.videoWidth}x${video.videoHeight} @ ${stat.fps.toFixed(0)} fps · ${stat.lens} · MoveNet @${DET}px\n` +
     `inference  ${stat.infer.toFixed(1)} ms (${stat.delegate})\n` +
     `frame age  ${stat.age != null ? stat.age.toFixed(0) + ' ms' : 'n/a'}\n`;
@@ -1626,10 +1644,11 @@ function setSound(i) {
   $('soundBtn').textContent = 'Sound: ' + SOUND_MODES[soundMode];
 }
 $('soundBtn').onclick = () => setSound(soundMode + 1);   // Room = by where you stand, or fix one instrument
+const isDark = () => LOOKS[lookIdx].liquid && !LOOKS[lookIdx].light;
 function setLook(i) {
   lookIdx = (i + LOOKS.length) % LOOKS.length;
   $('lookBtn').textContent = 'Look: ' + LOOKS[lookIdx].name;
-  document.body.classList.toggle('dark', LOOKS[lookIdx].liquid && role !== 'cam');
+  document.body.classList.toggle('dark', isDark() && role !== 'cam');
 }
 $('lookBtn').onclick = () => setLook(lookIdx + 1);
 setLook(lookIdx);
