@@ -1711,7 +1711,7 @@ function onHubData(name, d) {
 // ---------- latency stats ----------
 // Shown at the top of every readout: the page's version and config.js's. If they differ, or are older than
 // expected, the browser is still holding an old copy.
-const BUILD = 21, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
+const BUILD = 22, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
 const stat = { fps: 0, infer: 0, age: null, frames: 0, t0: performance.now(), delegate: '-', lens: LENS };
 const ema = (old, v, k = 0.1) => old ? old + (v - old) * k : v;
 function updateHud() {
@@ -1961,7 +1961,6 @@ for (const ev of ['keydown', 'pointerdown', 'touchstart', 'click']) addEventList
 // it comes back a few seconds after the last touch.
 let lastTouch = -1e9;
 function startDemo() {
-  if (showStats) $('statsBtn').click();   // previews start clean
   setInterval(() => {
     const now = performance.now(), t = now / 1000, vw = 640, vh = 480;
     if (tap.down) lastTouch = now;
@@ -2066,9 +2065,9 @@ $('statsBtn').onclick = () => {
   $('statsBtn').textContent = 'Stats: ' + (showStats ? 'on' : 'off');
   hud.classList.toggle('hidden', !showStats);
 };
-// &stats=0 starts with the stats hidden; &ui=0 also hides the buttons and all labels (for a TV nobody can tap)
+// Stats start hidden; &stats=1 opts in. &ui=0 also hides the buttons and all labels (for a TV nobody can tap).
 const CLEAN = Q.get('ui') === '0';
-if ((CLEAN || Q.get('stats') === '0') && showStats) $('statsBtn').click();
+if ((CLEAN || Q.get('stats') !== '1') && showStats) $('statsBtn').click();
 if (CLEAN) $('bar').style.display = 'none';
 
 function setDebug(on) { debugOn = on; $('debugBtn').textContent = 'Debug: ' + (on ? 'on' : 'off'); }
