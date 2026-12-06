@@ -971,6 +971,13 @@ float bodyFill(vec2 p, int k, float width) {
        + triangleFill(p, shoulders.xy, hips.zw, hips.xy, width)
        + triangleFill(p, head, shoulders.xy, shoulders.zw, width);
 }
+vec3 solidBody(vec3 background, float mask, vec2 p) {
+  // An opaque, softly tinted surface: rings and background light must not show through the chest.
+  // Keep the original glass highlights at the silhouette's soft rim; Lines is entirely unchanged.
+  vec3 tint = mix(uColA, uColB, clamp(0.5 + p.y, 0., 1.));
+  vec3 surface = mix(vec3(0.92, 0.94, 1.), tint, 0.22);
+  return mix(background, surface, uFilled * smoothstep(0.45, 0.85, mask));
+}
 `;
 const FRAG = `#version 300 es
 precision highp float;
@@ -1028,7 +1035,7 @@ void main() {
 
   vec3 col = base * max(1. + diff * 1.3, 0.62) + spec * 0.4;
   col = mix(col, col * 1.08 + 0.05, mask);          // raised areas catch a bit more light
-  o = vec4(mix(vec3(1.), col, a), 1.);
+  o = vec4(solidBody(mix(vec3(1.), col, a), mask, p), 1.);
 }`;
 // Water simulation step: r = height, g = velocity. Each pixel is pulled towards its neighbours' average,
 // which makes disturbances travel outwards as waves; uSrc adds new disturbances (fingers, notes, drops).
@@ -1168,7 +1175,7 @@ void main() {
     float Rc = 0.43 + 0.07 * uLevel;
     outc = mix(vec3(1.), outc, max(smoothstep(Rc * 1.22, Rc * 0.6, length(pw)), hm * 0.88));
   }
-  o = vec4(outc, 1.);
+  o = vec4(solidBody(outc, hm, p), 1.);
 }`;
 // Sunlight bouncing off pool water onto a ceiling: a slowly drifting net of light whose bright threads sit
 // where a wave field crosses zero. The simulated ripples and the hands push that field around.
@@ -1221,7 +1228,7 @@ void main() {
   vec3 col = vec3(0.035, 0.024, 0.016) + sun * (pow(c, vec3(1.6)) * (0.75 + 0.9 * uLevel) + 0.10 * c);
   col += sun * hm * 0.10;
   col *= 1. - 0.4 * smoothstep(0.35, 1.1, length(p));
-  o = vec4(1. - exp(-col * 1.5), 1.);
+  o = vec4(solidBody(1. - exp(-col * 1.5), hm, p), 1.);
 }`;
 const progs = {};
 let simOK = false, simW = 0, simH = 0, simTex = [], simFbo = [], simCur = 0;
