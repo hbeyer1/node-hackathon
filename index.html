@@ -267,9 +267,10 @@ const LOOKS = [
   { name: 'Pulse', liquid: true, hand: 1.0, wave: 1.2, bubble: 1, fill: 1, drops: 0 },
   { name: 'Caustics', liquid: true, prog: 'caustic', drops: 1.2 },
   { name: 'Orb', liquid: false },
-  // Silhouettes: everyone tracked (up to six) is a soft, out-of-focus body, as if seen through frosted glass.
-  // fade = how quickly the smear a body leaves behind disappears (per frame).
-  { name: 'Silhouette', liquid: true, prog: 'sil', fade: 0.06, light: true },   // deep blue bodies with a glowing edge on the Sonic colours
+  // Silhouette: the Sonic look (rings, white light, colour circle), with everyone tracked (up to six) drawn as a
+  // soft, out-of-focus body seen through the rings, so the bodies ripple with them. fade = how quickly the smear
+  // a body leaves behind disappears (per frame).
+  { name: 'Silhouette', liquid: true, hand: 0, wave: 0, bubble: 0, fill: 0, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, sil: true, fade: 0.06 },
 ];
 let lookIdx = Math.max(0, LOOKS.findIndex(l => l.name.toLowerCase() === (new URLSearchParams(location.search).get('look') || '').toLowerCase()));
 const SOUND_MODES = ['Room', ...ZONES.map(z => z.name)];   // 'Room' = by where you stand; the others fix one
@@ -1026,6 +1027,14 @@ uniform float uBg;              // 1 = waves run over a field of the two harmony
 uniform float uHist[32];        // recent loudness, newest first, 12 samples a second
 uniform vec3 uHP[2];            // each hand's pinch point and how strongly it radiates
 uniform vec4 uRip[4];           // one-off rings from notes: x, y, age, amplitude
+// the bodies as a small picture drawn by drawSil: red = where they are now, green = where they have been lately
+uniform sampler2D uSil; uniform vec2 uSilTexel; uniform float uSilOn;
+// soft blur: a few samples from a smaller copy of the picture (lod = how much smaller, so how blurred)
+vec2 silBlur(vec2 uv, float lod) {
+  vec2 d = uSilTexel * exp2(lod) * 0.9;
+  return (2. * textureLod(uSil, uv, lod).rg + textureLod(uSil, uv + d, lod).rg + textureLod(uSil, uv - d, lod).rg
+        + textureLod(uSil, uv + vec2(d.x, -d.y), lod).rg + textureLod(uSil, uv + vec2(-d.x, d.y), lod).rg) / 6.;
+}
 out vec4 o;
 float sdSeg(vec2 p, vec2 a, vec2 b) {
   vec2 pa = p - a, ba = b - a;
@@ -1112,52 +1121,17 @@ void main() {
     float Rc = 0.43 + 0.07 * uLevel;
     outc = mix(vec3(1.), outc, max(smoothstep(Rc * 1.22, Rc * 0.6, length(pw)), hm * 0.88));
   }
+  if (uSilOn > 0.) {
+    // the bodies lie under the surface: looked up through the rings' slopes, so they ripple with them
+    vec2 suv = uv + g * 0.22 * m / uRes;
+    float lod = 2.1 + 0.8 * uLevel;
+    vec2 a = silBlur(suv, lod), b = silBlur(suv, lod + 2.2);
+    float sbody = smoothstep(0.12, 0.8, a.r), halo = b.r, trail = smoothstep(0.06, 0.7, max(b.g, a.g));
+    vec3 hot = mix(uColB, vec3(1., 0.1, 0.35), 0.55) * 1.3, deep = vec3(0.02, 0.0, 0.32) + 0.10 * uColA.zxy;
+    outc = mix(outc, hot, clamp(trail * 0.6 + halo * (0.4 + 0.6 * uLevel), 0., 1.) * 0.8);   // glowing edge and smears
+    outc = mix(outc, deep + 0.14 * col * sbody, sbody * 0.95);                                // the ring highlights stay on the body
+  }
   o = vec4(outc, 1.);
-}`;
-// Silhouettes. The bodies are drawn small and flat on a hidden canvas (drawSil) and arrive here as a picture:
-// red = where the bodies are now, green = where they have been lately. Blurring that picture gives the
-// out-of-focus look.
-const SIL_FRAG = `#version 300 es
-precision highp float;
-precision highp sampler2D;
-uniform vec2 uRes; uniform float uTime, uLevel;
-uniform vec3 uColA, uColB;
-uniform sampler2D uSil; uniform vec2 uSilTexel;
-out vec4 o;
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-float noise(vec2 p) {
-  vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
-  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
-}
-// soft blur: a few samples from a smaller copy of the picture (lod = how much smaller, so how blurred)
-vec2 blur(vec2 uv, float lod) {
-  vec2 d = uSilTexel * exp2(lod) * 0.9;
-  return (2. * textureLod(uSil, uv, lod).rg + textureLod(uSil, uv + d, lod).rg + textureLod(uSil, uv - d, lod).rg
-        + textureLod(uSil, uv + vec2(d.x, -d.y), lod).rg + textureLod(uSil, uv + vec2(-d.x, d.y), lod).rg) / 6.;
-}
-void main() {
-  float m = min(uRes.x, uRes.y);
-  vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / m, uv = gl_FragCoord.xy / uRes;
-  // the glass is unevenly frosted: the blur drifts between sharper and softer, and grows with the sound
-  float un = noise(p * 2.2 + uTime * 0.05);
-  float lod = 2.2 + 1.3 * un + 0.8 * uLevel;
-  vec2 a = blur(uv, lod), b = blur(uv, lod + 2.2);
-  float body = smoothstep(0.12, 0.8, a.r), halo = b.r, trail = smoothstep(0.06, 0.7, max(b.g, a.g));
-  float grain = (hash(gl_FragCoord.xy + fract(uTime) * 61.) - 0.5) * 0.035;
-  vec3 col;
-  // the background is the Sonic look's: the two harmony colours swirling in a soft-edged circle on a white
-  // page, lighter towards the middle, the circle swelling with the sound
-  float swirl = 0.5 + 0.5 * sin(p.x * 3.2 + uTime * 0.31 + 1.6 * sin(p.y * 3.7 - uTime * 0.23) + atan(p.y, p.x));
-  vec3 field = mix(uColA, uColB, smoothstep(0.15, 0.85, swirl));
-  field = mix(field, vec3(1.), 0.25 * exp(-dot(p, p) * 5.)) * 1.5;
-  float Rc = 0.43 + 0.07 * uLevel;
-  vec3 bg = mix(vec3(1.), 1. - exp(-field * 1.25), smoothstep(Rc * 1.22, Rc * 0.6, length(p)));
-  // the bodies: deep blue, with a hot glowing edge and smears where they moved
-  vec3 hot = mix(uColB, vec3(1., 0.1, 0.35), 0.55) * 1.3;
-  vec3 deep = vec3(0.02, 0.0, 0.32) + 0.10 * uColA.zxy;
-  col = mix(bg, hot, clamp(trail * 0.75 + halo * (0.5 + 0.6 * uLevel), 0., 1.));
-  col = mix(col, deep, body * 0.97);
-  o = vec4(col + grain, 1.);
 }`;
 // Sunlight bouncing off pool water onto a ceiling: a slowly drifting net of light whose bright threads sit
 // where a wave field crosses zero. The simulated ripples and the hands push that field around.
@@ -1219,7 +1193,7 @@ function initGL() {
     const cache = {};
     return { p, u: n => cache[n] ??= gl.getUniformLocation(p, n) };
   };
-  progs.orb = mk(FRAG); progs.liquid = mk(LIQUID_FRAG); progs.sim = mk(SIM_FRAG); progs.caustic = mk(CAUSTIC_FRAG); progs.sil = mk(SIL_FRAG);
+  progs.orb = mk(FRAG); progs.liquid = mk(LIQUID_FRAG); progs.sim = mk(SIM_FRAG); progs.caustic = mk(CAUSTIC_FRAG);
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
   gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
@@ -1323,13 +1297,15 @@ function frame(now) {
   const look = LOOKS[lookIdx];
   if (look.liquid) handBuf[0] = 0.8 * S / m;   // slimmer limbs read better as glass
   if (players.length > 1) handBuf[3] = handBuf[0];
+  if (look.sil) handBuf[1] = handBuf[4] = 0;   // the old stick figures stay out: the bodies come from drawSil
   // loudness history for the rings, sampled 12 times a second
   for (histAcc += Math.min(now - histLast, 500), histLast = now; histAcc >= 1000 / 12; histAcc -= 1000 / 12) {
     hist.copyWithin(1, 0); hist[0] = level;
   }
   // the wrists stir the water as they move, and radiate rings of their own: the more an arm moves, the stronger
   [['Right', R_WR], ['Left', L_WR]].forEach(([k, wi], hi) => {
-    const q = figPx[wi], on = bodyVis > 0.5 && q.v >= SEEN, pv = wristPrev[hi];
+const sk = 320 / Math.max(W, H), sp0 = look.sil && players[0].sil;   // the silhouette's own wrist, where it is drawn
+    const q = sp0 ? { x: sp0[wi].x / sk, y: sp0[wi].y / sk, v: sp0[wi].v } : figPx[wi], on = bodyVis > 0.5 && q.v >= SEEN, pv = wristPrev[hi];
     if (on && pv) { const sp = Math.hypot(q.x - pv.x, q.y - pv.y) / m; if (sp > 0.002) splash(q.x, q.y, 0.022, Math.min(sp * 5, 0.35) * (look.rings ? 0.4 : 1)); }
     wristPrev[hi] = on ? { x: q.x, y: q.y } : null;
     const [gx, gy] = toGL(q.x, q.y);
@@ -1342,8 +1318,8 @@ function frame(now) {
   if (look.liquid && look.drops && Math.random() < look.drops / 60)   // ambient rain keeps the surface alive
     splash(Math.random() * W, Math.random() * H, 0.02 + Math.random() * 0.02, 0.25 + Math.random() * 0.35);
   if (progs.orb) {
-    const silTexel = look.prog === 'sil' ? drawSil(look) : null;
-    if (look.liquid && simOK && !silTexel) { // advance the water two steps per frame; new disturbances go into the first
+    const silTexel = look.sil ? drawSil(look) : null;
+    if (look.liquid && simOK) { // advance the water two steps per frame; new disturbances go into the first
       gl.useProgram(progs.sim.p); gl.viewport(0, 0, simW, simH);
       gl.uniform2f(progs.sim.u('uTexel'), 1 / simW, 1 / simH); gl.uniform1f(progs.sim.u('uAspect'), simW / simH);
       gl.uniform1i(progs.sim.u('uPrev'), 0); gl.activeTexture(gl.TEXTURE0);
@@ -1367,10 +1343,10 @@ function frame(now) {
     if (look.liquid) {
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, simOK ? simTex[simCur] : null);
       gl.uniform1i(P.u('uSim'), 0); gl.uniform2f(P.u('uSimTexel'), 1 / (simW || 1), 1 / (simH || 1));
-      if (silTexel) { gl.uniform1i(P.u('uSil'), 1); gl.uniform2fv(P.u('uSilTexel'), silTexel); }
       if (!look.prog) {
         gl.uniform4f(P.u('uLook'), look.hand, simOK ? look.wave : 0, look.bubble, look.fill);
         gl.uniform2f(P.u('uSonic'), look.orb || 0, look.refr || 0);
+        gl.uniform1i(P.u('uSil'), 1); gl.uniform1f(P.u('uSilOn'), silTexel ? 1 : 0); if (silTexel) gl.uniform2fv(P.u('uSilTexel'), silTexel);
         gl.uniform1f(P.u('uRings'), look.rings || 0); gl.uniform1f(P.u('uBg'), look.bg || 0);
         gl.uniform1fv(P.u('uHist[0]'), hist); gl.uniform3fv(P.u('uHP[0]'), hpBuf); gl.uniform4fv(P.u('uRip[0]'), ripBuf);
       }
@@ -1474,7 +1450,7 @@ function drawUI() {
   }
   players.forEach(p => { if (p.person.fig && p.vis > 0.5) [['Right', R_WR], ['Left', L_WR]].forEach(([k, wi]) => { // notes at the moving hands
     const n = p.voices[k]?.mainNote(), sk = 320 / Math.max(W, H);
-    const q = LOOKS[lookIdx].prog === 'sil' && p.sil ? { x: p.sil[wi].x / sk, y: p.sil[wi].y / sk } : p.figPx[wi];   // the hand as drawn
+    const q = LOOKS[lookIdx].sil && p.sil ? { x: p.sil[wi].x / sk, y: p.sil[wi].y / sk } : p.figPx[wi];   // the hand as drawn
     if (p.arms[k].level < 0.12 || n == null) return;
     g.font = '600 22px system-ui, sans-serif'; g.fillStyle = 'rgba(255,255,255,.95)';
     g.shadowColor = 'rgba(0,0,40,.35)'; g.shadowBlur = 8;
