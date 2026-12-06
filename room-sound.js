@@ -9,13 +9,9 @@ export function subMidi(midi) {
 }
 
 export class SoftSubBass {
-  constructor(ctx, destination, { on = true, gain = 0.14, body = 0.6, attackS = 0.4, releaseS = 0.35 } = {}) {
+  constructor(ctx, destination, { on = true, gain = 0.2, body = 0.85, width = 0.65, attackS = 0.3, releaseS = 0.5 } = {}) {
     this.ctx = ctx; this.level = gain; this.attackS = attackS; this.releaseS = releaseS;
-    // Retain the deep sine at its original level. A few rounded upper partials
-    // let the same root read on laptop/phone speakers, without a bright saw buzz.
-    // body=0 restores the pure sub; disabling normalization preserves its level.
-    const partials = [0, 1, 0.4 * body, 0.65 * body, 0.65 * body, 0.35 * body, 0.2 * body, 0, 0.07 * body];
-    this.wave = ctx.createPeriodicWave(new Float32Array(partials.length), new Float32Array(partials), { disableNormalization: true });
+    this.body = body; this.width = Math.max(0, Math.min(1, width));
     this.bus = ctx.createGain(); this.bus.gain.value = on ? gain : 0;
     this.bus.connect(destination); this.current = null; this.voices = new Set();
   }
@@ -23,22 +19,49 @@ export class SoftSubBass {
   setChord(midi, t = this.ctx.currentTime) {
     const note = subMidi(midi);
     if (this.current?.note === note) return; // repeated roots need no extra oscillator
-    const oscillator = this.ctx.createOscillator(), envelope = this.ctx.createGain();
-    oscillator.setPeriodicWave(this.wave); oscillator.frequency.value = hz(note);
+    const oscillator = this.ctx.createOscillator(), envelope = this.ctx.createGain(), frequency = hz(note);
+    // Keep the chest-weight fundamental dead-centre and free of detuning or FX.
+    oscillator.type = 'sine'; oscillator.frequency.value = frequency;
     envelope.gain.setValueAtTime(0, t); envelope.gain.setTargetAtTime(1, t, this.attackS);
+    envelope.gain.setTargetAtTime(0.84, t + 1.2, 1.8); // a soft bloom, then a held foundation
     oscillator.connect(envelope); envelope.connect(this.bus);
-    const voice = { oscillator, envelope, note };
+    const sources = [oscillator], nodes = [oscillator, envelope];
+    if (this.body > 0) {
+      // A rounded octave adds weight around 90–165 Hz instead of the old nasal
+      // stack of strong partials. Only the quieter, higher body is spread wide.
+      const tone = this.ctx.createBiquadFilter(); tone.type = 'lowpass'; tone.Q.value = 0.5;
+      tone.frequency.setValueAtTime(frequency * 3, t);
+      tone.frequency.linearRampToValueAtTime(frequency * 6, t + 0.6);
+      tone.frequency.setTargetAtTime(frequency * 4.5, t + 0.6, 1.1);
+      tone.connect(envelope); nodes.push(tone);
+      const add = (ratio, type, level, cents = 0, pan = null) => {
+        const source = this.ctx.createOscillator(), gain = this.ctx.createGain();
+        source.type = type; source.frequency.value = frequency * ratio; source.detune.value = cents;
+        gain.gain.value = this.body * level; source.connect(gain);
+        if (pan === null) gain.connect(tone);
+        else {
+          const panner = this.ctx.createStereoPanner(); panner.pan.value = pan;
+          gain.connect(panner); panner.connect(tone); nodes.push(panner);
+        }
+        sources.push(source); nodes.push(source, gain);
+      };
+      add(2, 'triangle', 0.76);
+      add(4, 'sine', 0.22, -4, -this.width);
+      add(4, 'sine', 0.22, 4, this.width);
+    }
+    const voice = { oscillator, envelope, sources, note };
     this.voices.add(voice);
-    oscillator.onended = () => { oscillator.disconnect(); envelope.disconnect(); this.voices.delete(voice); };
-    oscillator.start(t);
+    oscillator.onended = () => { nodes.forEach(node => node.disconnect()); this.voices.delete(voice); };
+    sources.forEach(source => source.start(t));
     if (this.current) {
+      this.current.envelope.gain.cancelScheduledValues(t);
       this.current.envelope.gain.setTargetAtTime(0, t, this.releaseS);
-      this.current.oscillator.stop(t + this.releaseS * 7);
+      this.current.sources.forEach(source => source.stop(t + this.releaseS * 7));
     }
     this.current = voice;
   }
   dispose() {
-    for (const voice of this.voices) voice.oscillator.stop();
+    for (const voice of this.voices) voice.sources.forEach(source => source.stop());
     this.voices.clear(); this.current = null; this.bus.disconnect();
   }
 }

@@ -42,7 +42,7 @@ window.done = (async () => {
     on.setChord(38, 0.1); on.setChord(38, 0.2);
     check(on.voices.size === 1, 'Repeated chord roots do not accumulate bass oscillators');
     const bass = await output(onCtx), level = rms(bass, rate);
-    check(level > 0.07 && level < 0.12, `Bass has a controlled audible level (${level.toFixed(3)} RMS)`);
+    check(level > 0.11 && level < 0.2, `Bass has a controlled chest-weight level (${level.toFixed(3)} RMS)`);
 
     // Approximate a small speaker losing its sub bass, at the lowest supported root.
     async function speakerBass(body) {
@@ -52,19 +52,28 @@ window.done = (async () => {
       const layer = new SoftSubBass(ctx, filter, { body }); layer.setChord(29, 0);
       return output(ctx);
     }
-    const pureSpeaker = await speakerBass(0), warmSpeaker = await speakerBass(0.6);
+    const pureSpeaker = await speakerBass(0), warmSpeaker = await speakerBass(0.85);
     const pureLevel = rms(pureSpeaker, rate), warmLevel = rms(warmSpeaker, rate);
-    check(warmLevel > 0.025 && warmLevel > pureLevel * 6,
+    check(warmLevel > 0.015 && warmLevel > pureLevel * 2.5,
       `Warm bass survives 220 Hz speaker roll-off (${warmLevel.toFixed(3)} vs pure sine ${pureLevel.toFixed(3)} RMS)`);
     const pureCtx = context(3), pure = new SoftSubBass(pureCtx, pureCtx.destination, { body: 0 });
     pure.setChord(38, 0.1); const pureBass = await output(pureCtx), rootHz = 440 * 2 ** ((38 - 69) / 12);
     check(Math.abs(magnitude(bass, rootHz) / magnitude(pureBass, rootHz) - 1) < 0.01,
-      'Warm body preserves the original sub fundamental rather than turning it up');
+      'Adding the broad body leaves the centred sub fundamental intact');
 
-    const changesCtx = context(18), changes = new SoftSubBass(changesCtx, changesCtx.destination);
+    const stereoCtx = new OfflineAudioContext(2, 3 * rate, rate), stereoBass = new SoftSubBass(stereoCtx, stereoCtx.destination);
+    stereoBass.setChord(38, 0.1); const stereo = await stereoCtx.startRendering();
+    const left = stereo.getChannelData(0), right = stereo.getChannelData(1);
+    const side = left.map((value, i) => (value - right[i]) / 2);
+    check(rms(side, rate) > 0.003, 'The quiet upper body has genuine stereo width');
+    check(magnitude(side, rootHz) < magnitude(left, rootHz) * 0.01,
+      'The chest-weight fundamental stays centred instead of spreading out of phase');
+
+    const changesCtx = context(20), changes = new SoftSubBass(changesCtx, changesCtx.destination);
     [38, 35, 43, 45, 38, 40].forEach((midi, i) => changes.setChord(midi, i * 3));
     const changing = await output(changesCtx);
-    check(Math.max(...changing.subarray(0, 24000)) < 0.3, 'Root changes retain headroom');
+    let bassPeak = 0; for (const sample of changing) bassPeak = Math.max(bassPeak, Math.abs(sample));
+    check(bassPeak < 0.5, `Root changes retain headroom (peak ${bassPeak.toFixed(3)})`);
     check(changes.voices.size === 1, 'Finished bass voices are cleaned up after chord changes');
 
     const pianoCtx = context(8), noise = pianoCtx.createBuffer(1, rate, rate);
