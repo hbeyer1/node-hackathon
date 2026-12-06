@@ -1651,6 +1651,9 @@ function onHubData(name, d) {
 }
 
 // ---------- latency stats ----------
+// Shown at the top of every readout: the page's version and config.js's. If they differ, or are older than
+// expected, the browser is still holding an old copy.
+const BUILD = 15, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
 const stat = { fps: 0, infer: 0, age: null, frames: 0, t0: performance.now(), delegate: '-', lens: LENS };
 const ema = (old, v, k = 0.1) => old ? old + (v - old) * k : v;
 function updateHud() {
@@ -1678,18 +1681,18 @@ function updateHud() {
         ` · net ${hop != null ? hop.toFixed(0) + ' ms' : '–'}${r.l ? ' · person' : ''}` : '') + '\n';
       if (name === person.primary && live && hop != null) total = (r.age ?? r.inf + (r.fps ? 500 / r.fps : 0)) + hop + audio;
     }
-    hud.textContent = txt + personLine + chordLine + audioLine + `≈ total    ${total != null ? total.toFixed(0) + ' ms' : '–'}`;
+    hud.textContent = VERSION + txt + personLine + chordLine + audioLine + `≈ total    ${total != null ? total.toFixed(0) + ' ms' : '–'}`;
     return;
   }
   const pipeline = stat.age != null ? stat.age : stat.infer + (stat.fps ? 500 / stat.fps : 0);
   if (role === 'cam') {
-    hud.textContent = camLines + `person     ${local?.l ? 'in view' : 'nobody in view'}\n` +
+    hud.textContent = VERSION + camLines + `person     ${local?.l ? 'in view' : 'nobody in view'}\n` +
       `room       ${ROOM} · this phone: ${CAM}\n` +
       `link       direct: ${conns.length ? conns.length + ' screen' + (conns.length > 1 ? 's' : '') + ' connected' : net.status + ', no screens yet'}\n` +
       `relay      ${relay.clients.length ? `${relay.up} of ${relay.clients.length} connected` + (relay.up ? ' · sending' : '') : 'off'}\n` +
       `screen     ${linkFor('view').replace(/^https?:\/\//, '')}`;
   } else {
-    hud.textContent = camLines + personLine + chordLine + audioLine + `≈ total    ${(pipeline + audio).toFixed(0)} ms${stat.age == null ? ' + camera' : ''}`;
+    hud.textContent = VERSION + camLines + personLine + chordLine + audioLine + `≈ total    ${(pipeline + audio).toFixed(0)} ms${stat.age == null ? ' + camera' : ''}`;
   }
 }
 setInterval(updateHud, 250);

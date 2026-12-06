@@ -2,6 +2,7 @@
 // Distances are in torso lengths (shoulder line to hip line), so they don't change with distance to the phone.
 // Heights run 0 (arm hanging) … ~0.5 (shoulder height) … 1 (straight up).
 export const CONFIG = {
+  build: 15,           // shown on the readouts next to the page's own number; raise both together
   // ---- several people in the room ----
   // The person nearest the phone (the one who looks biggest) leads: full loudness, and their gestures count.
   // Everyone else plays quietly in the background with their own voice and instrument.
@@ -76,7 +77,7 @@ export const CONFIG = {
   },
   // ---- the beat a kick starts: kick drum on every beat, bass on the chord's root in between, light hi-hat ----
   groove: {
-    on: true,          // false = a kick is a single drum hit, as before
+    on: false,         // true = a kick (or the K key) starts the beat; false = no beat at all
     bars: 8,           // it runs this many bars (4 beats each) after the last kick, fading over the final bar
     kick: 0.7,         // loudness of the kick drum
     bass: 0.3,         // …of the bass
