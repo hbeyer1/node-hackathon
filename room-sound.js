@@ -71,11 +71,13 @@ export class SoftSubBass {
   }
 }
 
-// Preserve the harmony engine's four-note voice leading, only moving the whole
-// voicing by octaves to sit near the hand's chosen register.
+// Preserve the harmony engine's four-note voice leading. Move by octaves near
+// the hand's register, but never above the harmony engine's G5 ceiling: a fully
+// raised real hand must not turn the warm piano into a high, bell-like chord.
 export function pianoVoicing(anchor, upper) {
   const centre = upper.reduce((sum, midi) => sum + midi, 0) / upper.length;
-  const shift = 12 * Math.round((anchor - centre) / 12);
+  const highestShift = 12 * Math.floor((79 - Math.max(...upper)) / 12);
+  const shift = Math.min(12 * Math.round((anchor - centre) / 12), highestShift);
   return upper.map(midi => midi + shift);
 }
 
