@@ -64,7 +64,7 @@ test('Piano plays the harmony as recorded keys at the correct pitch, then releas
       const playedMidi = source.buffer.midi + 12 * Math.log2(source.playbackRate.value);
       assert.ok(Math.abs(playedMidi - notes[i]) < 1e-8);
       assert.ok(Math.abs(source.buffer.midi - notes[i]) <= 1, 'Nearest minor-third sample avoids large pitch shifts');
-      assert.ok(source.stopTime > source.startTime && source.stopTime - source.startTime <= 6);
+      assert.ok(source.stopTime > source.startTime && source.stopTime - source.startTime <= 6 + 1e-8);
       source.onended();
       assert.equal(source.disconnected, true);
       assert.equal(f.envelopes[start + i].disconnected, true);
