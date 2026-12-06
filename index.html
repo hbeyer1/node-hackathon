@@ -295,6 +295,9 @@ const LOOKS = [
   { name: 'Melt', liquid: true, prog: 'melt', melt: true, scale: 1.5 },
   // the wavy melt figure in front of the Sonic rings and colours
   { name: 'Sonic melt', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, melt: true, scale: 1.5, wob: 0.6 },
+  { name: 'Cut', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, melt: true, cut: true, scale: 1.3, haze: 0, style: 5, wob: 0.2 },
+  { name: 'Cut wavy', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, melt: true, cut: true, scale: 1.3, haze: 0, style: 5, wob: 0.7 },
+  { name: 'Cut white', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, melt: true, cut: true, scale: 1.3, haze: 0, style: 6, wob: 0.2 },
   { name: 'Fig aura', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, melt: true, scale: 1.5, style: 1, wob: 0.35, slim: 0.7, haze: 0.4 },
   { name: 'Fig mist', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, melt: true, scale: 1.5, style: 2, wob: 0.35, slim: 0.7, haze: 0.5 },
   { name: 'Fig ink', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, melt: true, scale: 1.5, style: 3, wob: 0.3, slim: 0.7, haze: 0.2 },
@@ -1273,7 +1276,8 @@ float dens(vec2 uv){
 void main(){
   vec2 uv = gl_FragCoord.xy / uRes, q = uv * vec2(1., uRes.y / uRes.x);
   vec2 wob = vec2(n3(vec3(q / 0.11, uTime * 0.12)), n3(vec3(q / 0.11 + 31.7, uTime * 0.12))) - 0.5;
-  float d = dens(uv + uOrig * wob * vec2(0.088, 0.029));
+  vec2 uvw = uv + uOrig * wob * vec2(0.088, 0.029);
+  float d = dens(uvw);
   d *= smoothstep(0.01, 0.09, uv.y);                                        // fades out into the floor
   float m = smoothstep(0.25, 0.75, n3(vec3(q / 0.17, uTime * 0.07 + 9.)));
   float dr = uOver > 0.5 ? 0.2 + 0.8 * d : d;                               // laid over another look: skip the black end
@@ -1283,7 +1287,10 @@ void main(){
   vec3 dq = fract(vec3(gl_FragCoord.xyx) * 0.1031 + fract(uTime) * 7.); dq += dot(dq, dq.yzx + 33.33);
   c += (fract((dq.x + dq.y) * dq.z) - 0.5) / 255.;
   o = vec4(c, uOver > 0.5 ? smoothstep(0.02, 0.55, d) : 1.);
-  if (uOver > 3.5) {        // halo: only a fine bright rim, the inside barely there
+  if (uOver > 4.5) {        // cut: flat, crisp, near-black paper cut-out; where it just was lingers as a grey echo
+    float s = smoothstep(0.4, 0.6, textureLod(uMask, uvw, 0.).r), ghost = smoothstep(0.3, 0.5, d) * 0.3;
+    o = vec4(mix(vec3(0.5, 0.5, 0.54), uOver > 5.5 ? vec3(1.) : vec3(0.04, 0.04, 0.07), s), max(s, ghost));
+  } else if (uOver > 3.5) { // halo: only a fine bright rim, the inside barely there
     float rim = smoothstep(0.16, 0.34, d) * (1. - smoothstep(0.38, 0.62, d));
     o = vec4(mix(vec3(0.75, 0.86, 1.), vec3(1.), rim), max(rim * 0.95, smoothstep(0.3, 0.6, d) * 0.16));
   } else if (uOver > 2.5)   // ink: a crisp deep-blue shadow
@@ -1300,7 +1307,7 @@ function meltCapsule(c, a, b, ra, rb) {
 }
 // plain white-on-black mask of everybody: one tapered capsule per bone, radii as fractions of the body height B
 function meltMask(look) {
-  const mw = 512, mh = Math.max(64, Math.round(512 * H / W));
+  const mw = look.cut ? 1024 : 512, mh = Math.max(64, Math.round(mw * H / W));
   if (!melt.cv) { melt.cv = document.createElement('canvas'); melt.g = melt.cv.getContext('2d'); }
   if (melt.cv.width !== mw || melt.cv.height !== mh) { melt.cv.width = mw; melt.cv.height = mh; }
   const c = melt.g, sx = mw / W, k = look.scale || 1, slim = look.slim || 1;
@@ -1309,7 +1316,16 @@ function meltMask(look) {
     if (p.vis < 0.03) return;
     const f = p.figPx, ok = i => f[i].v >= SEEN;
     const hx = (f[L_HIP].x + f[R_HIP].x) / 2, hy = (f[L_HIP].y + f[R_HIP].y) / 2;
-    const P = i => ({ x: (hx + (f[i].x - hx) * k) * sx, y: (H * 0.5 + (f[i].y - hy) * k) * sx });
+    // cut: a stylised paper-cut figure, narrow shoulders and hips, long legs, limbs running out to points
+    const cut = !!look.cut, shx = (f[L_SH].x + f[R_SH].x) / 2;
+    const root = i => i === L_SH || i === L_EL || i === L_WR ? L_SH : i === R_SH || i === R_EL || i === R_WR ? R_SH
+      : i === L_HIP || i === L_KN || i === L_AN ? L_HIP : i === R_HIP || i === R_KN || i === R_AN ? R_HIP : -1;
+    const P = i => {
+      let x = f[i].x, y = f[i].y;
+      if (cut) { const r = root(i); if (r >= 0) x -= (f[r].x - (r === L_SH || r === R_SH ? shx : hx)) * (r === L_SH || r === R_SH ? 0.4 : 0.5);
+        if (y > hy) y = hy + (y - hy) * 1.3; }
+      return { x: (hx + (x - hx) * k) * sx, y: (H * (cut ? 0.45 : 0.5) + (y - hy) * k) * sx };
+    };
     const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
     const past = (a, b, len) => { const L = Math.hypot(b.x - a.x, b.y - a.y) || 1; return { x: b.x + (b.x - a.x) / L * len, y: b.y + (b.y - a.y) / L * len }; };
     if (!(ok(L_SH) && ok(R_SH) && ok(L_HIP) && ok(R_HIP))) return;
@@ -1318,6 +1334,24 @@ function meltMask(look) {
     c.globalAlpha = Math.min(1, p.vis * (p.glow ?? 1) * 1.2);
     const bone = (a, b, ra, rb) => meltCapsule(c, a, b, ra * B * slim, rb * B * slim);
     // torso: the shoulder-hip quad, grown outwards a little
+    if (cut) {
+      c.lineJoin = 'round'; c.lineWidth = 0.02 * B; c.strokeStyle = '#fff';
+      const a = P(L_SH), b = P(R_SH), d = P(R_HIP), e = P(L_HIP), wl = mid(a, e), wr = mid(b, d), wc = mid(wl, wr);
+      wl.x += (wc.x - wl.x) * 0.3; wr.x += (wc.x - wr.x) * 0.3;          // a waist
+      c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); c.quadraticCurveTo(wr.x, wr.y, d.x, d.y);
+      c.lineTo(e.x, e.y); c.quadraticCurveTo(wl.x, wl.y, a.x, a.y); c.closePath(); c.fill(); c.stroke();
+      if (ok(NOSE)) { const hd = P(NOSE); hd.y -= 0.02 * B; bone(hd, sh, 0.012, 0.018);
+        c.beginPath(); c.ellipse(hd.x, hd.y, 0.032 * B, 0.05 * B, 0, 0, 7); c.fill(); }
+      [[L_SH, L_EL, L_WR], [R_SH, R_EL, R_WR]].forEach(([s0, el, wr]) => {
+        if (ok(el)) bone(P(s0), P(el), 0.022, 0.014);
+        if (ok(el) && ok(wr)) bone(P(el), past(P(el), P(wr), 0.03 * B), 0.014, 0.003);
+      });
+      [[L_HIP, L_KN, L_AN], [R_HIP, R_KN, R_AN]].forEach(([h0, kn, an]) => {
+        if (ok(kn)) bone(P(h0), P(kn), 0.038, 0.022);
+        if (ok(kn) && ok(an)) bone(P(kn), past(P(kn), P(an), 0.03 * B), 0.022, 0.003);
+      });
+      return;
+    }
     c.lineJoin = 'round'; c.lineWidth = 0.06 * B * slim; c.strokeStyle = '#fff';
     c.beginPath(); [L_SH, R_SH, R_HIP, L_HIP].forEach((i, n) => { const q = P(i); n ? c.lineTo(q.x, q.y) : c.moveTo(q.x, q.y); });
     c.closePath(); c.fill(); c.stroke();
@@ -1335,7 +1369,7 @@ function meltMask(look) {
 }
 function meltStep(look, now) {
   meltMask(look);
-  const w = 512, h = melt.cv.height;
+  const w = 512, h = Math.round(melt.cv.height * 512 / melt.cv.width);
   if (!melt.mask) { melt.mask = gl.createTexture(); }
   if (melt.w !== w || melt.h !== h) {            // (re)make the two falling buffers
     melt.w = w; melt.h = h;
