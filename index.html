@@ -267,10 +267,12 @@ const LOOKS = [
   { name: 'Pulse', liquid: true, hand: 1.0, wave: 1.2, bubble: 1, fill: 1, drops: 0 },
   { name: 'Caustics', liquid: true, prog: 'caustic', drops: 1.2 },
   { name: 'Orb', liquid: false },
-  // Silhouette: the Sonic look (rings, white light, colour circle), with everyone tracked (up to six) drawn as a
+  // Shade, Veil, Line: the Sonic look (rings, white light, colour circle), with everyone tracked (up to six) drawn as a
   // soft, out-of-focus body seen through the rings, so the bodies ripple with them. fade = how quickly the smear
   // a body leaves behind disappears (per frame).
-  { name: 'Silhouette', liquid: true, hand: 0, wave: 0, bubble: 0, fill: 0, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, sil: true, fade: 0.06 },
+  { name: 'Shade', liquid: true, hand: 0, wave: 0, bubble: 0, fill: 0, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, fade: 0.06, sil: 1 },   // bodies as a deeper tone of the colours
+  { name: 'Veil', liquid: true, hand: 0, wave: 0, bubble: 0, fill: 0, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, fade: 0.06, sil: 2 },    // pale bodies
+  { name: 'Line', liquid: true, hand: 0, wave: 0, bubble: 0, fill: 0, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, fade: 0.06, sil: 3 },    // soft outlines only
 ];
 let lookIdx = Math.max(0, LOOKS.findIndex(l => l.name.toLowerCase() === (new URLSearchParams(location.search).get('look') || '').toLowerCase()));
 const SOUND_MODES = ['Room', ...ZONES.map(z => z.name)];   // 'Room' = by where you stand; the others fix one
@@ -1127,9 +1129,13 @@ void main() {
     float lod = 2.1 + 0.8 * uLevel;
     vec2 a = silBlur(suv, lod), b = silBlur(suv, lod + 2.2);
     float sbody = smoothstep(0.12, 0.8, a.r), halo = b.r, trail = smoothstep(0.06, 0.7, max(b.g, a.g));
-    vec3 hot = mix(uColB, vec3(1., 0.1, 0.35), 0.55) * 1.3, deep = vec3(0.02, 0.0, 0.32) + 0.10 * uColA.zxy;
-    outc = mix(outc, hot, clamp(trail * 0.6 + halo * (0.4 + 0.6 * uLevel), 0., 1.) * 0.8);   // glowing edge and smears
-    outc = mix(outc, deep + 0.14 * col * sbody, sbody * 0.95);                                // the ring highlights stay on the body
+    // three plain ways to show a body; none adds colours of its own
+    if (uSilOn < 1.5) outc = mix(outc, outc * vec3(0.46, 0.46, 0.6), sbody * 0.85 + halo * 0.12);        // Shade: a deeper tone of what is behind
+    else if (uSilOn < 2.5) outc = mix(outc * (1. - 0.14 * halo * (1. - sbody)), vec3(1.), sbody * 0.72);  // Veil: a pale body, like breath on glass
+    else {                                                                                                // Line: only a soft outline
+      float edge = exp(-pow((a.r - 0.45) / 0.13, 2.));
+      outc = mix(outc * (1. - 0.10 * sbody), vec3(1.), edge * 0.85);
+    }
   }
   o = vec4(outc, 1.);
 }`;
@@ -1346,7 +1352,7 @@ const sk = 320 / Math.max(W, H), sp0 = look.sil && players[0].sil;   // the silh
       if (!look.prog) {
         gl.uniform4f(P.u('uLook'), look.hand, simOK ? look.wave : 0, look.bubble, look.fill);
         gl.uniform2f(P.u('uSonic'), look.orb || 0, look.refr || 0);
-        gl.uniform1i(P.u('uSil'), 1); gl.uniform1f(P.u('uSilOn'), silTexel ? 1 : 0); if (silTexel) gl.uniform2fv(P.u('uSilTexel'), silTexel);
+        gl.uniform1i(P.u('uSil'), 1); gl.uniform1f(P.u('uSilOn'), silTexel ? look.sil : 0); if (silTexel) gl.uniform2fv(P.u('uSilTexel'), silTexel);
         gl.uniform1f(P.u('uRings'), look.rings || 0); gl.uniform1f(P.u('uBg'), look.bg || 0);
         gl.uniform1fv(P.u('uHist[0]'), hist); gl.uniform3fv(P.u('uHP[0]'), hpBuf); gl.uniform4fv(P.u('uRip[0]'), ripBuf);
       }
