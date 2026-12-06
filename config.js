@@ -1,0 +1,66 @@
+// Every gesture mapping and threshold in one place. Edit, save, reload the page.
+// Distances are in torso lengths (shoulder line to hip line), so they don't change with distance to the phone.
+// Heights run 0 (arm hanging) … ~0.5 (shoulder height) … 1 (straight up).
+export const CONFIG = {
+  // ---- arm movement → loudness ----
+  move: {
+    min: 0.4,          // arm speed (torso lengths / s) where sound starts (link option &movemin= overrides)
+    full: 2.5,         // …and the extra speed where it is at full loudness (&movefull=)
+  },
+  // ---- right hand up/down → pitch ----
+  pitch: {
+    offset: 0.1,       // added to the wrist's height above the hips before scaling
+    span: 2.2,         // torso lengths from the lowest note to the highest
+  },
+  // ---- right hand left/right → harmony (how far the hand is out from the body's midline) ----
+  harmony: {
+    xMin: 0.3,         // hand this close to the midline = calm, home chords
+    xMax: 1.3,         // hand this far out = darkest chords
+    smoothS: 0.3,      // seconds for the steering to follow the hand
+  },
+  // ---- left hand up/down → instrument (low to high: Strings, Flute, Harp, Celesta) ----
+  bands: {
+    edges: [0.25, 0.5, 0.75],  // heights of the borders between the 4 bands
+    deadZone: 0.04,    // the hand must pass a border by this much before the band switches (no flicker)
+    blendS: 0.15,      // seconds to crossfade from one instrument to the next
+    leftArmPlays: false,       // true = the left arm also plays its own lower voice, as before
+  },
+  // ---- leg kick → drum ----
+  kick: {
+    speed: 4.5,        // foot speed against the hips (torso lengths / s) that counts as a kick
+    refractoryMs: 300, // shortest time between two kicks
+    gain: 0.9,
+  },
+  // ---- crouch → drop ----
+  crouch: {
+    down: 0.35,        // legs this much shorter than standing (0..1) = crouched
+    up: 0.18,          // …and back above this = standing again (fires the hit)
+    filterHz: 350,     // how far the sound is muffled at the bottom of the crouch
+    rumble: 0.5,       // loudness of the low rumble while crouched
+    fallGain: 0.5,     // loudness of the falling sweep on the way down
+    hitGain: 0.9,      // loudness of the hit on standing up
+  },
+  // ---- both hands together → record a loop ----
+  loop: {
+    together: 0.4,     // wrists closer than this = "hands together"
+    holdMs: 250,       // …for this long starts a recording
+    beats: 8,          // length of a loop
+    maxLayers: 4,      // a 5th loop fades the oldest out
+    fadeS: 3,          // how long that fade takes
+    level: 0.8,        // playback loudness against live playing
+  },
+  // ---- ambient: walking around with still arms ----
+  ambient: {
+    armActive: 0.08,   // arm movement (0..1) above this counts as "using the arms"
+    idleMs: 1500,      // arms still for this long → the room position takes over the harmony
+    walkFull: 1.2,     // walking speed (m / s) at which the pad is fully swelled
+    padBoost: 0.6,     // extra pad loudness at that speed
+    toneFront: 700,    // pad brightness (Hz) at the front of the room…
+    toneBack: 2600,    // …and at the back
+  },
+  // ---- debug overlay ----
+  debug: {
+    on: false,         // show it from the start (&debug=1 on the link does the same)
+    key: 'd',          // key that toggles it
+  },
+};

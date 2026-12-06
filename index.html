@@ -63,6 +63,7 @@
 </div>
 
 <script type="module">
+import { CONFIG as CFG } from './config.js';   // every mapping and threshold lives there
 const $ = id => document.getElementById(id);
 const video = $('video'), glc = $('gl'), ui = $('ui'), g = ui.getContext('2d'), hud = $('hud');
 // role: 'cam' (a phone in the room: tracks the body, sends it), 'view' (the computer: receives every phone,
@@ -268,7 +269,16 @@ const LOOKS = [
 let lookIdx = Math.max(0, LOOKS.findIndex(l => l.name.toLowerCase() === (new URLSearchParams(location.search).get('look') || '').toLowerCase()));
 const SOUND_MODES = ['Room', ...ZONES.map(z => z.name)];   // 'Room' = by where you stand; the others fix one
 let soundMode = 0, showStats = true;
-const mixWeights = () => soundMode ? ZONES.map((_, i) => +(i === soundMode - 1)) : zoneWeights(person.z);
+// The left hand's height picks the instrument: 4 bands, low to high. band.w glides to the chosen one.
+const band = { idx: 0, w: ZONES.map((_, i) => +(i === 0)) };
+function pickBand(h) {   // a border only counts once the hand is past it by the dead zone, so it can't flicker
+  const e = CFG.bands.edges, dz = CFG.bands.deadZone;
+  let i = band.idx;
+  while (i < e.length && h > e[i] + dz) i++;
+  while (i > 0 && h < e[i - 1] - dz) i--;
+  band.idx = i;
+}
+const mixWeights = () => soundMode ? ZONES.map((_, i) => +(i === soundMode - 1)) : band.w;
 
 // ---------- audio ----------
 let ctx, master, analyser, wave, delayIn, reverbIn, padBus, noiseBuf;
@@ -449,7 +459,7 @@ const BODY_SEGS = [[L_SH, R_SH], [L_HIP, R_HIP], [L_SH, L_HIP], [R_SH, R_HIP], [
 const FRESH_MS = 300;      // a phone's view counts for this long (longer for a slow phone: 2.5 of its frames)
 const freshFor = c => Math.max(FRESH_MS, 2500 / Math.max(c.fps || 30, 1));
 // arm speed (torso lengths per second) where sound starts / is full; tune in the room with &movemin= &movefull=
-const MOVE_MIN = num('movemin', 0.4), MOVE_FULL = num('movefull', 2.5);
+const MOVE_MIN = num('movemin', CFG.move.min), MOVE_FULL = num('movefull', CFG.move.full);
 
 // One Euro filter (Casiez et al. 2012): removes jitter when still, follows quickly when moving.
 class OneEuro {
@@ -466,14 +476,14 @@ class OneEuro {
 }
 
 const cams = {};   // phone name → its latest view: { pose: { kp, vw, vh, fov }, seen, fps, inf, age }
-const person = { present: false, z: LEN / 8, y: WID / 2, seenAt: 0, primary: null, fig: null,
+const person = { armsAt: 0, steer: 'room', present: false, z: LEN / 8, y: WID / 2, seenAt: 0, primary: null, fig: null,
                  fz: new OneEuro(0.6, 0.4), fy: new OneEuro(0.6, 0.4) };
-const mkArm = () => ({ pitch: 0.4, level: 0, target: 0, t: 0, px: null, py: null, pt: 0,
+const mkArm = () => ({ pitch: 0.4, level: 0, target: 0, motion: 0, side: 0.5, t: 0, px: null, py: null, pt: 0,
                        fx: new OneEuro(1.2, 0.4), fy: new OneEuro(1.2, 0.4), fh: new OneEuro(1.5, 0.3) });
 const arms = { Right: mkArm(), Left: mkArm() };
 const tap = { down: false, lat: 0.5, x: 0, y: 0, t: 0 };
 let lastTrack = 0;
-window.music = { harmony, person, arms, cams, voices, zoneWeights, CHORDS, chordPcs }; // for tests and the console
+window.music = { harmony, person, arms, cams, voices, band, CFG, zoneWeights, CHORDS, chordPcs }; // for tests and the console
 
 // A phone's frame arrives (or the local camera's, in solo mode).
 // msg: { vw, vh, fov, l: [x, y, visibility] × 13 in 0..1 image coordinates, or null when nobody is seen }
@@ -569,12 +579,20 @@ function readArms(c, now) {
   for (const [name, wi] of [['Right', R_WR], ['Left', L_WR]]) {
     if (name === 'Right' && tap.down) continue;                 // touch is playing the right arm
     const a = arms[name], w = k[wi];
-    if (w.v < SEEN) { a.target = 0; a.px = null; continue; }
+    if (w.v < SEEN) { a.target = a.motion = 0; a.px = null; continue; }
     // ≈ -0.1 with the arm hanging, 1 at shoulder height, ≈ 2 straight up
-    a.pitch = clamp01(a.fh.filter(((hip.y - w.y) / torso + 0.1) / 2.2, ts));
+    a.pitch = clamp01(a.fh.filter(((hip.y - w.y) / torso + CFG.pitch.offset) / CFG.pitch.span, ts));
     const x = a.fx.filter((w.x - hip.x) / torso, ts), y = a.fy.filter((w.y - hip.y) / torso, ts);
-    if (a.px != null) a.target = clamp01((Math.hypot(x - a.px, y - a.py) / Math.max(0.005, ts - a.pt) - MOVE_MIN) / MOVE_FULL);
+    if (a.px != null) a.motion = clamp01((Math.hypot(x - a.px, y - a.py) / Math.max(0.005, ts - a.pt) - MOVE_MIN) / MOVE_FULL);
     a.px = x; a.py = y; a.pt = ts;
+    if (a.motion > CFG.ambient.armActive) person.armsAt = now;
+    if (name === 'Right') {   // plays; how far the hand is out to the side steers the harmony
+      a.target = a.motion;
+      a.side = clamp01((Math.abs(x) - CFG.harmony.xMin) / (CFG.harmony.xMax - CFG.harmony.xMin));
+    } else {                  // controls: its height picks the instrument
+      a.target = CFG.bands.leftArmPlays ? a.motion : 0;
+      pickBand(a.pitch);
+    }
   }
 }
 
@@ -1054,13 +1072,19 @@ function drawCamOverlay() {
 // Runs on the computer that plays the sound. Each bar it asks nextChord() for a chord near the color the
 // person's left/right position asks for, sooner when they moved far across the room. With nobody in the room,
 // the harmony drifts back home.
-let nextBeatAt = 0, beats = 0;
+let nextBeatAt = 0, beats = 0, lastConduct = 0;
 function conduct() {
   const now = performance.now();
   if (now - lastTrack > 50) track(now, null);            // nothing from the phones: let the sound fade
+  // harmony: the right hand steers it while the arms are in use; with still arms, where you stand does
+  const dt = Math.min(0.2, (now - lastConduct) / 1000), glide = s => 1 - Math.exp(-dt / s);
+  lastConduct = now;
+  person.steer = now - person.armsAt < CFG.ambient.idleMs ? 'hand' : 'room';
   if (tap.down) harmony.target = tap.lat;
-  else if (person.present) harmony.target = clamp01(person.y / WID);
+  else if (person.present) harmony.target = lerp(harmony.target, person.steer === 'hand' ? arms.Right.side : clamp01(person.y / WID), glide(CFG.harmony.smoothS));
   else harmony.target = lerp(harmony.target, 0.1, 0.002);
+  const kb = glide(CFG.bands.blendS);                          // crossfade to the left hand's instrument
+  band.w = band.w.map((w, i) => w + ((i === band.idx) - w) * kb);
   if (now < nextBeatAt) return;
   nextBeatAt = now - nextBeatAt < BEAT_MS ? nextBeatAt + BEAT_MS : now + BEAT_MS; // steady beats; restart after a stall
   beats++;
@@ -1158,7 +1182,7 @@ function updateHud() {
   const w = mixWeights(), mix = ZONES.map((z, i) => w[i] > 0.04 ? `${z.name} ${(w[i] * 100).toFixed(0)}%` : null).filter(Boolean).join(' / ');
   const personLine = (person.present ? `person     z ${person.z.toFixed(1)} m · y ${person.y.toFixed(1)} m · arms from ${person.primary}\n`
                                      : 'person     nobody seen\n') + `sound      ${mix}${soundMode ? ' (fixed)' : ''}\n`;
-  const chordLine = `harmony    ${harmony.voicing ? CHORDS[harmony.key].name + ' · bar ' + harmony.bar : '–'} · steering ${(harmony.target * 100).toFixed(0)}%\n`;
+  const chordLine = `harmony    ${harmony.voicing ? CHORDS[harmony.key].name + ' · bar ' + harmony.bar : '–'} · steering ${(harmony.target * 100).toFixed(0)}% (${tap.down ? 'touch' : person.steer})\n`;
   const camLines = `camera     ${video.videoWidth}x${video.videoHeight} @ ${stat.fps.toFixed(0)} fps · ${stat.lens} · MoveNet @${DET}px\n` +
     `inference  ${stat.infer.toFixed(1)} ms (${stat.delegate})\n` +
     `frame age  ${stat.age != null ? stat.age.toFixed(0) + ' ms' : 'n/a'}\n`;
