@@ -100,6 +100,10 @@ Options on the links:
 
 The devices talk directly over WebRTC (PeerJS), using PeerJS's public server only to find each other, so
 there is no backend to deploy. `&peer=host:port` points everything at a self-hosted PeerJS server instead.
+
+Because that direct link fails on some networks (mobile data, guest Wi-Fi), every frame is also sent through
+two public MQTT message servers, and the screen uses whichever copy arrives first. The screen's stats show
+`connected (direct)` or `connected (relay)`. `&relay=0` turns the relay off; `&relayurl=wss://…` uses your own.
 Without a `role` the page offers all modes, including everything on one device (`?role=solo`).
 
 It is one static page plus `config.js` (MoveNet via TensorFlow.js + Web Audio + a WebGL shader) plus the model files in `models/`

@@ -1354,7 +1354,44 @@ function initCamNet() {
     }
   });
 }
-function broadcast(msg) { for (const c of conns) if (c.open) c.send(msg); }
+function broadcast(msg) { for (const c of conns) if (c.open) c.send(msg); relaySend('b', msg); }
+
+// ---------- relay: the same data through public message servers ----------
+// The direct link above fails on some networks (mobile data, guest Wi-Fi) and gets stuck when a phone reloads.
+// So every frame also goes through two public MQTT servers, which only pass messages on: phone and screen
+// each just open an outgoing connection, which works anywhere a website works. Whichever copy of a frame
+// arrives first is used; the frame number drops the others. &relay=0 turns this off.
+const RELAYS = ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'];
+const RELAY_ON = Q.get('relay') !== '0';
+const relays = [], myId = Math.random().toString(36).slice(2, 10);
+const topic = (name, kind) => `handmusic/v1/${ROOM}/${name}/${kind}`;
+const relayUp = () => relays.filter(c => c.connected).length;
+function relaySend(kind, msg, name = CAM) {
+  if (!relays.length) return;
+  const data = JSON.stringify(msg);
+  for (const c of relays) if (c.connected) c.publish(topic(name, kind), data, { qos: 0 });
+}
+async function initRelay() {
+  if (!RELAY_ON) return;
+  try { await loadScript('https://unpkg.com/mqtt@5.17.0/dist/mqtt.min.js'); } catch (e) { console.warn('relay unavailable', e); return; }
+  for (const url of (Q.get('relayurl') ? [Q.get('relayurl')] : RELAYS)) {
+    const c = mqtt.connect(url, { clientId: `hm-${myId}-${relays.length}`, clean: true, reconnectPeriod: 2000, connectTimeout: 8000, keepalive: 20 });
+    relays.push(c);
+    c.on('error', e => console.warn('relay', url, e?.message));
+    c.on('connect', () => {
+      if (role === 'cam') c.subscribe(topic(CAM, 'p'));                       // pings from screens
+      else for (const name of CAM_NAMES) c.subscribe([topic(name, 'b'), topic(name, 'q')]);
+    });
+    c.on('message', (tp, payload) => {
+      let d; try { d = JSON.parse(payload.toString()); } catch (e) { return; }
+      const [, , , name, kind] = tp.split('/');
+      if (role === 'cam') { if (kind === 'p') c.publish(topic(CAM, 'q'), JSON.stringify({ t: 'q', ts: d.ts, id: d.id }), { qos: 0 }); }
+      else if (kind === 'b') onHubData(name, d, 'relay');
+      else if (kind === 'q' && d.id === myId) { const h = hubs[name]; if (h && h.via === 'relay') h.rtt = ema(h.rtt, performance.now() - d.ts, 0.3); }
+    });
+  }
+  if (role === 'view') setInterval(() => { for (const name of CAM_NAMES) relaySend('p', { ts: performance.now(), id: myId }, name); }, 1000);
+}
 
 function initViewNet() {
   net.status = 'connecting…';
@@ -1382,14 +1419,17 @@ function connectHub(name) {
   c.on('close', () => { if (h.conn === c) { h.status = 'phone disconnected'; h.conn = null; retryHub(name, 1000); } });
   retryHub(name, 15000); // if nothing opens, try again (a slow handshake gets time to finish)
 }
-function onHubData(name, d) {
-  const h = hubs[name];
-  if (!d || !h) return;
+function onHubData(name, d, via = 'direct') {
+  const h = hubs[name] ||= { status: 'looking for phone…', rtt: null, lastRx: 0, lastSeq: -1, remote: null };
+  if (!d) return;
   if (d.t === 'b') {
-    if (d.n <= h.lastSeq && h.lastSeq - d.n < 1000) return; // stale packet that arrived out of order
-    h.lastSeq = d.n; h.lastRx = performance.now(); h.remote = d;
+    const now = performance.now();
+    // an older or repeated frame (the other route already delivered it); after a pause the phone may have restarted
+    if (d.n <= h.lastSeq && h.lastSeq - d.n < 1000 && now - h.lastRx < 1000) return;
+    if (h.via !== via) h.rtt = null;
+    h.lastSeq = d.n; h.lastRx = now; h.remote = d; h.via = via;
     onSkeleton(name, d);
-  } else if (d.t === 'q') h.rtt = ema(h.rtt, performance.now() - d.ts, 0.3);
+  } else if (d.t === 'q' && h.via !== 'relay') h.rtt = ema(h.rtt, performance.now() - d.ts, 0.3);
 }
 
 // ---------- latency stats ----------
@@ -1412,10 +1452,10 @@ function updateHud() {
     `inference  ${stat.infer.toFixed(1)} ms (${stat.delegate})\n` +
     `frame age  ${stat.age != null ? stat.age.toFixed(0) + ' ms' : 'n/a'}\n`;
   if (role === 'view') {
-    let txt = `room       ${ROOM} · ${net.status}\n`, total = null;
+    let txt = `room       ${ROOM} · ${net.status}${RELAY_ON ? ' · relay ' + relayUp() + '/' + relays.length : ''}\n`, total = null;
     for (const name of CAM_NAMES) {
       const h = hubs[name], r = h?.remote, live = r && now - h.lastRx < 1000, hop = h?.rtt != null ? h.rtt / 2 : null;
-      txt += `${name.padEnd(10)} ${h ? h.status : 'starting…'}` + (live ? ` · ${r.fps} fps · inference ${r.inf.toFixed(0)} ms · age ${r.age ?? 'n/a'}` +
+      txt += `${name.padEnd(10)} ${live ? 'connected (' + h.via + ')' : h ? h.status : 'starting…'}` + (live ? ` · ${r.fps} fps · inference ${r.inf.toFixed(0)} ms · age ${r.age ?? 'n/a'}` +
         ` · net ${hop != null ? hop.toFixed(0) + ' ms' : '–'}${r.l ? ' · person' : ''}` : '') + '\n';
       if (name === person.primary && live && hop != null) total = (r.age ?? r.inf + (r.fps ? 500 / r.fps : 0)) + hop + audio;
     }
@@ -1425,7 +1465,7 @@ function updateHud() {
   const pipeline = stat.age != null ? stat.age : stat.infer + (stat.fps ? 500 / stat.fps : 0);
   if (role === 'cam') {
     hud.textContent = camLines + `person     ${local?.l ? 'in view' : 'nobody in view'}\n` +
-      `room       ${ROOM} · this phone: ${CAM} · ${conns.length ? conns.length + ' screen' + (conns.length > 1 ? 's' : '') + ' connected' : net.status + ', no screens yet'}\n` +
+      `room       ${ROOM} · this phone: ${CAM} · ${conns.length ? conns.length + ' screen' + (conns.length > 1 ? 's' : '') + ' direct' : 'direct: ' + net.status}${RELAY_ON ? ' · relay ' + (relayUp() ? 'sending' : 'connecting…') : ''}\n` +
       `screen     ${linkFor('view').replace(/^https?:\/\//, '')}`;
   } else {
     hud.textContent = camLines + personLine + chordLine + audioLine + `≈ total    ${(pipeline + audio).toFixed(0)} ms${stat.age == null ? ' + camera' : ''}`;
@@ -1611,8 +1651,8 @@ async function start(chosen, camName) {
     }
     if (role === 'cam' || role === 'view') {
       msg.textContent = 'Connecting…';
-      await loadPeerJS();
-      role === 'cam' ? initCamNet() : initViewNet();
+      initRelay();   // either route is enough, so neither may stop the other from starting
+      loadPeerJS().then(() => role === 'cam' ? initCamNet() : initViewNet()).catch(e => { net.status = 'direct link unavailable'; console.warn(e); });
     }
     $('start').classList.add('hidden');
     if (role === 'solo' || role === 'cam') schedule();
