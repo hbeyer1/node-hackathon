@@ -4,8 +4,9 @@
 export const CONFIG = {
   // ---- how the phone reaches the screen ----
   net: {
-    // public MQTT relays used next to the direct link (and instead of it when that fails); [] = direct link only.
-    // A link can override them: &relay=wss://host:port/path (comma-separated), &relay=0 = off.
+    // Off: the devices use the direct link only. true (or &relay=1 on BOTH links) also sends every frame through
+    // the public MQTT relays below, for networks where the direct link fails (mobile data). &relay=0 = off.
+    relay: false,
     relays: ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'],
     mqttLib: 'https://unpkg.com/mqtt@5.17.0/dist/mqtt.min.js',
   },

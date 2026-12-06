@@ -100,9 +100,9 @@ Options on the links:
 | `facing` | phone | `environment` | `user` = use the front (selfie) camera |
 
 The devices talk directly over WebRTC (PeerJS), using PeerJS's public server only to find each other, so
-there is no backend to deploy. Because that pairing and the direct link can fail on mobile data, the phone also sends
-every frame through public MQTT relays (`net.relays` in `config.js`, `&relay=0` turns it off); the screen takes
-whichever copy arrives first. The readouts show both routes. `&peer=host:port` points everything at a self-hosted PeerJS server instead.
+there is no backend to deploy. Because that pairing and the direct link can fail on mobile data, `&relay=1` on both links
+(or `net.relay` in `config.js`) also sends every frame through public MQTT relays; the screen takes whichever
+copy arrives first. It is off by default. `&peer=host:port` points everything at a self-hosted PeerJS server instead.
 Without a `role` the page offers all modes, including everything on one device (`?role=solo`).
 
 It is one static page plus `config.js` (MoveNet via TensorFlow.js + Web Audio + a WebGL shader) plus the model files in `models/`

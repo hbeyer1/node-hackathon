@@ -1376,7 +1376,8 @@ function relaySend(name, kind, msg) {
   for (const c of relay.clients) if (c.connected) c.publish(relayTopic(name, kind), body, { qos: 0 });
 }
 async function initRelay() {
-  const urls = Q.has('relay') ? Q.get('relay').split(',').filter(u => u && u !== '0') : CFG.net.relays;
+  const q = Q.get('relay');   // off unless asked for: &relay=1 (the relays in config.js) or &relay=wss://…
+  const urls = q === '1' ? CFG.net.relays : q ? q.split(',').filter(u => u && u !== '0') : CFG.net.relay ? CFG.net.relays : [];
   if (!urls.length) return;
   try { await loadScript(CFG.net.mqttLib); } catch (e) { console.warn(e); return; }
   for (const url of urls) {
