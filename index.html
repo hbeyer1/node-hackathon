@@ -33,7 +33,7 @@
   body.dark { background: #000; }
   body.dark #hud, body.dark #hint { background: rgba(0,0,0,.45); color: #b9c6dc; }
   body.dark #bar button { color: #dfe6f2; background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.2); }
-  body.cam #lookBtn { display: none; }
+  body.cam #lookBtn, body.cam #debugBtn { display: none; }
   #bar { flex-wrap: wrap; padding: 0 8px; }
   .hidden { display: none !important; }
 </style>
@@ -48,11 +48,12 @@
   <button id="soundBtn">Sound: Room</button>
   <button id="lookBtn">Look: Sonic</button>
   <button id="statsBtn">Stats: on</button>
+  <button id="debugBtn">Debug: off</button>
 </div>
 <div id="start">
   <h1>Hand Music</h1>
-  <p><b>Move your arms</b> to play: the more you move, the louder. <b>How high</b> your hands are picks the note.
-     <b>Where you stand</b> picks the instrument (front to back) and steers the chords (left to right).</p>
+  <p><b>Right hand</b> plays: height = note, out to the side = darker chords. <b>Left hand</b> height picks the
+     instrument. <b>Hands together</b> records a loop, a <b>kick</b> is a drum, a <b>crouch</b> is a drop.</p>
   <div id="roles">
     <button class="go" data-role="cam">Phone: camera</button>
     <button class="go" data-role="view">Screen: visuals + sound</button>
@@ -576,11 +577,12 @@ const mkArm = () => ({ pitch: 0.4, level: 0, target: 0, motion: 0, side: 0.5, t:
                        fx: new OneEuro(1.2, 0.4), fy: new OneEuro(1.2, 0.4), fh: new OneEuro(1.5, 0.3) });
 const arms = { Right: mkArm(), Left: mkArm() };
 const tap = { down: false, lat: 0.5, x: 0, y: 0, t: 0 };
+const amb = { on: false, z: null, y: 0, speed: 0, walk: 0, rip: 0 };   // walking around with still arms
 const mkLeg = () => ({ joint: -1, px: 0, py: 0, pt: 0, speed: 0, fx: new OneEuro(2, 0.5), fy: new OneEuro(2, 0.5) });
 const legs = { Right: mkLeg(), Left: mkLeg() };
 const body = { kickAt: -1e9, hitAt: -1e9, crouchAt: 0, crouched: false, depth: 0, stand: 0, legSpeed: 0, fl: new OneEuro(1.5, 0.3) };
 let lastTrack = 0;
-window.music = { loops, body, legs, harmony, person, arms, cams, voices, band, CFG, zoneWeights, CHORDS, chordPcs }; // for tests and the console
+window.music = { amb, loops, body, legs, harmony, person, arms, cams, voices, band, CFG, zoneWeights, CHORDS, chordPcs }; // for tests and the console
 
 // A phone's frame arrives (or the local camera's, in solo mode).
 // msg: { vw, vh, fov, l: [x, y, visibility] × 13 in 0..1 image coordinates, or null when nobody is seen }
@@ -1151,13 +1153,14 @@ function drawUI() {
     g.fillText(noteName(n), q.x + 20, q.y - 24);
     g.shadowBlur = 0;
   });
+  if (debugOn) drawDebug(dark);
   if (!showStats) return;
   g.font = '10px ui-monospace, Menlo, monospace';
   ['Right', 'Left'].forEach((k, i) => {   // per-arm meters
     const a = arms[k], x0 = W - 118, y0 = H - 196 + i * 58;
     g.fillStyle = dark ? 'rgba(0,0,0,.45)' : 'rgba(255,255,255,.6)'; g.fillRect(x0 - 4, y0 - 20, 112, 50);
     g.fillStyle = dark ? '#b9c6dc' : '#334'; g.fillText(k + ' arm', x0, y0 - 10);
-    [['height', a.pitch], ['move', a.level]].forEach(([label, v], j) => {
+    [['height', a.pitch], ['move', k === 'Left' ? a.motion : a.level]].forEach(([label, v], j) => {
       const y = y0 + 6 + j * 14;
       g.fillStyle = dark ? '#8fa0bb' : '#556'; g.fillText(label, x0, y);
       g.fillStyle = dark ? 'rgba(255,255,255,.14)' : 'rgba(40,40,80,.15)'; g.fillRect(x0 + 48, y - 3, 56, 6);
@@ -1179,11 +1182,8 @@ function drawRoomMap() {
   g.fillText('right wall:', x0 + w + 8, y0 + h - 16); g.fillText('adventurous', x0 + w + 8, y0 + h - 5);
   g.textAlign = 'center';
   const wts = mixWeights();
-  ZONES.forEach((zn, i) => {
-    const a = x0 + LEN * i / ZONES.length * s, bw = LEN / ZONES.length * s;
-    g.fillStyle = `rgba(48,96,255,${0.06 + 0.35 * wts[i]})`; g.fillRect(a, y0, bw - 1, h);
-    g.fillStyle = '#334'; g.fillText(zn.name, a + bw / 2, y0 + h + 9);
-  });
+  g.fillStyle = `rgba(48,96,255,${amb.on ? 0.3 : 0.1})`; g.fillRect(x0, y0, w, h);   // lit while the room steers (still arms)
+  g.fillStyle = '#334'; g.fillText(ZONES[wts.indexOf(Math.max(...wts))].name + (amb.on ? ' · room steers' : ' · hand steers'), x0 + w / 2, y0 + h + 9);
   g.textAlign = 'start';
   const names = role === 'solo' ? [CAM] : CAM_NAMES, now = performance.now();
   for (const name of names) {
@@ -1194,6 +1194,56 @@ function drawRoomMap() {
   if (person.present) {
     g.fillStyle = '#e5484d'; g.beginPath(); g.arc(x0 + person.z * s, y0 + person.y * s, 5, 0, Math.PI * 2); g.fill();
   }
+}
+
+// Debug overlay (Debug button or the D key): the tracked joints, the left hand's band, and which gestures fire.
+let debugOn = CFG.debug.on || Q.get('debug') === '1';
+const JOINTS = ['nose', 'Lsh', 'Rsh', 'Lel', 'Rel', 'Lwr', 'Rwr', 'Lhip', 'Rhip', 'Lkn', 'Rkn', 'Lan', 'Ran'];
+function drawDebug() {
+  const now = performance.now(), w = 236, x0 = W - w - 10, y0 = 10, bh = 190;
+  g.fillStyle = 'rgba(0,0,0,.78)'; g.fillRect(x0, y0, w, bh + 172);
+  g.font = '9px ui-monospace, Menlo, monospace'; g.textAlign = 'start'; g.lineWidth = 1.5;
+  // the tracked joints, drawn against the body (torso = 44 px): green = seen, red = guessed
+  const T = 44, cx = x0 + 82, cy = y0 + 104, f = person.present && person.fig;
+  if (f) {
+    const P = i => ({ x: cx + f[i].x * T, y: cy + f[i].y * T, v: f[i].v });
+    g.strokeStyle = 'rgba(255,255,255,.3)';
+    for (const [a, b] of BODY_SEGS) { if (a === b) continue; const pa = P(a), pb = P(b); g.beginPath(); g.moveTo(pa.x, pa.y); g.lineTo(pb.x, pb.y); g.stroke(); }
+    JOINTS.forEach((n, i) => {
+      const q = P(i); g.fillStyle = q.v >= SEEN ? '#3ddc84' : '#ff5a5a';
+      g.beginPath(); g.arc(q.x, q.y, 3, 0, Math.PI * 2); g.fill();
+      g.fillStyle = 'rgba(255,255,255,.75)'; g.fillText(n, q.x + 5, q.y - 4);
+    });
+  } else { g.fillStyle = '#ff5a5a'; g.fillText('no body tracked', x0 + 12, cy); }
+  // the left hand's bands: the current one lit, the dead zones shaded, a line at the hand's height
+  const bx = x0 + w - 62, by = y0 + 12, bw = 52, hh = bh - 24, Y = v => by + hh * (1 - v), e = [0, ...CFG.bands.edges, 1];
+  ZONES.forEach((z, i) => {
+    g.fillStyle = i === band.idx ? 'rgba(90,150,255,.75)' : 'rgba(255,255,255,.1)';
+    g.fillRect(bx, Y(e[i + 1]) + 1, bw, Y(e[i]) - Y(e[i + 1]) - 2);
+    g.fillStyle = '#fff'; g.fillText(z.name, bx + 4, (Y(e[i]) + Y(e[i + 1])) / 2);
+  });
+  g.fillStyle = 'rgba(255,90,90,.35)';
+  for (const v of CFG.bands.edges) g.fillRect(bx, Y(v + CFG.bands.deadZone), bw, Y(v - CFG.bands.deadZone) - Y(v + CFG.bands.deadZone));
+  g.fillStyle = '#ffd24d'; g.fillRect(bx - 5, Y(arms.Left.pitch) - 1, bw + 10, 2);
+  // gestures: a lit dot = firing right now
+  const pct = v => (v * 100).toFixed(0) + '%', n = voices.Right?.mainNote();
+  const rows = [
+    [arms.Right.level > 0.05, 'right arm plays', (n != null ? noteName(n) + ' · ' : '') + 'move ' + pct(arms.Right.motion)],
+    [arms.Left.motion > CFG.ambient.armActive, 'left hand: band', ZONES[band.idx].name + (soundMode ? ' (button fixes sound)' : '')],
+    [person.steer === 'hand', 'harmony from hand', person.steer === 'hand' ? 'out ' + pct(arms.Right.side) : 'room steers'],
+    [loops.together, 'hands together', ''],
+    [!!loops.rec, 'recording loop', `${loops.layers.filter(l => l.fadeAt == null).length}/${CFG.loop.maxLayers} loops`],
+    [now - body.kickAt < 250, 'kick', `leg ${body.legSpeed.toFixed(1)} of ${CFG.kick.speed}`],
+    [body.crouched, 'crouch', `${pct(body.depth)} of ${pct(CFG.crouch.down)}`],
+    [now - body.hitAt < 500, 'drop hit', ''],
+    [amb.on, 'ambient walk', `${amb.speed.toFixed(1)} m/s · swell ${pct(amb.walk)}`],
+  ];
+  rows.forEach(([on, label, detail], i) => {
+    const y = y0 + bh + 14 + i * 17;
+    g.fillStyle = on ? '#3ddc84' : 'rgba(255,255,255,.18)'; g.beginPath(); g.arc(x0 + 14, y, 4.5, 0, Math.PI * 2); g.fill();
+    g.fillStyle = on ? '#fff' : 'rgba(255,255,255,.6)'; g.fillText(label, x0 + 26, y);
+    g.fillStyle = 'rgba(255,255,255,.6)'; g.fillText(detail, x0 + 122, y);
+  });
 }
 
 // On a phone: its own camera picture with the skeleton it found, so it can be aimed.
@@ -1226,6 +1276,17 @@ function conduct() {
   if (tap.down) harmony.target = tap.lat;
   else if (person.present) harmony.target = lerp(harmony.target, person.steer === 'hand' ? arms.Right.side : clamp01(person.y / WID), glide(CFG.harmony.smoothS));
   else harmony.target = lerp(harmony.target, 0.1, 0.002);
+  // ambient: walking around with still arms swells the pad, and how deep in the room you are sets its brightness
+  const A = CFG.ambient, sp = person.present && amb.z != null && dt > 0 ? Math.hypot(person.z - amb.z, person.y - amb.y) / dt : 0;
+  amb.z = person.present ? person.z : null; amb.y = person.y;
+  amb.speed = lerp(amb.speed, Math.min(sp, 3), glide(0.5));
+  amb.on = person.present && person.steer === 'room' && !tap.down;
+  amb.walk = amb.on ? clamp01((amb.speed - A.walkMin) / (A.walkFull - A.walkMin)) : 0;
+  if (ctx) {
+    padBus.gain.setTargetAtTime(0.6 + A.padBoost * amb.walk, ctx.currentTime, 0.4);
+    padTone.frequency.setTargetAtTime(amb.on ? lerp(A.toneFront, A.toneBack, clamp01(person.z / LEN)) : 1300, ctx.currentTime, 0.6);
+  }
+  if (amb.walk > 0.2 && now - amb.rip > 600 && person.fig) { amb.rip = now; const q = mid(figPx[L_HIP], figPx[R_HIP]); ripple(q.x, q.y, 0.5 * amb.walk); }
   runLoops(now);
   const kb = glide(CFG.bands.blendS);                          // crossfade to the left hand's instrument
   band.w = band.w.map((w, i) => w + ((i === band.idx) - w) * kb);
@@ -1577,6 +1638,11 @@ $('statsBtn').onclick = () => {
   $('statsBtn').textContent = 'Stats: ' + (showStats ? 'on' : 'off');
   hud.classList.toggle('hidden', !showStats);
 };
+
+function setDebug(on) { debugOn = on; $('debugBtn').textContent = 'Debug: ' + (on ? 'on' : 'off'); }
+$('debugBtn').onclick = () => setDebug(!debugOn);
+setDebug(debugOn);
+addEventListener('keydown', e => { if (!e.repeat && e.key.toLowerCase() === CFG.debug.key) setDebug(!debugOn); });
 
 // Keys stand in for the body when testing without a camera: K = kick, hold C = crouch (release = stand up),
 // L = record a loop.

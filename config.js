@@ -53,6 +53,7 @@ export const CONFIG = {
   ambient: {
     armActive: 0.08,   // arm movement (0..1) above this counts as "using the arms"
     idleMs: 1500,      // arms still for this long → the room position takes over the harmony
+    walkMin: 0.15,     // walking speed (m / s) below which you count as standing
     walkFull: 1.2,     // walking speed (m / s) at which the pad is fully swelled
     padBoost: 0.6,     // extra pad loudness at that speed
     toneFront: 700,    // pad brightness (Hz) at the front of the room…

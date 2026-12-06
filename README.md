@@ -33,21 +33,35 @@ the visual looks below. Links, relative to wherever the page is hosted:
 
 ## Playing
 
-- **Move your arms** to play, like bowing: the more an arm moves, the louder and brighter its voice; when it stops,
-  the note fades. Walking around doesn't count, only the arms moving against the body.
-- **Arm height** picks the note: hanging low = low, straight up = high. Notes snap to the current chord.
-  Each arm is its own voice; the left arm plays lower.
-- **Where you stand along the room (z)** picks the instrument: Strings (violin / cello), Flute, Harp, Celesta from
-  front to back, crossfading over a metre at each border.
-- **Where you stand across the room (y)** steers the harmony: near the left wall the chords stay calm and at home,
-  near the right wall they get darker (borrowed chords). A string pad plays the chords, a new one every 3 s,
-  or already on the next beat (after at least 1.5 s) when you have walked far across the room, picked by a small algorithm (which chords naturally follow, how close each is to what you ask for, how smoothly
-  the voices move). With nobody in the room the harmony drifts home.
+Everything is measured against your own body (in torso lengths from the hips), so it works anywhere in the room.
+
+- **Right hand plays.** Its height picks the note (hanging low = low, straight up = high), snapped to the current
+  chord. The more the arm moves, the louder and brighter; when it stops, the note fades.
+- **Right hand out to the side** steers the harmony: close to the body the chords stay calm and at home, far out
+  they get darker.
+- **Left hand height picks the instrument**, in 4 bands from low to high: Strings, Flute, Harp, Celesta. A border
+  only counts once the hand is clearly past it, so it doesn't flicker. The left arm itself is silent.
+- **Both hands together** (held a moment) records a loop of what the right arm plays for 8 beats. It then repeats
+  and follows the chords. Up to 4 loops; a fifth fades the oldest out. A red REC counter shows at the top.
+- **Leg kick** plays a drum.
+- **Crouch**: going down plays a falling sweep, muffles the sound and brings up a rumble. Standing back up hits and
+  opens the sound again.
+- **Ambient**: when the arms are still for a moment, the room takes over. Where you stand across the room (left
+  wall calm, right wall darker) steers the chords, walking swells the pad, and the back of the room is brighter.
+- A string pad plays the chords, a new one every 3 s, picked by a small algorithm (which chords naturally follow,
+  how close each is to what you ask for, how smoothly the voices move). With nobody in the room the harmony
+  drifts home.
 - All sound is synthesized in the browser (Web Audio), no samples.
-- On the computer, touch / mouse plays the right arm without a camera (up/down = height, moving = loudness,
-  left/right = chords). "Sound: Room" can be switched to one fixed instrument.
-- With Stats on, the readout shows the phone (fps, inference, frame age, network) and the end-to-end latency,
-  and a small map shows the zones, the phone and where you stand.
+
+### Tuning and testing
+
+- **`config.js`** holds every mapping and threshold (band borders and dead zones, kick speed, crouch depth, loop
+  length, ambient timing). Edit, save, reload.
+- **Debug overlay**: the Debug button or the `D` key (or `&debug=1`) shows the tracked joints, the left hand's
+  band and which gestures are firing, with the live values next to their thresholds.
+- Without a camera: touch / mouse plays the right arm (up/down = height, moving = loudness, left/right = chords),
+  `K` = kick, hold `C` = crouch, `L` = record a loop. "Sound: Room" can be switched to one fixed instrument.
+- With Stats on, the readout shows the phone (fps, inference, frame age, network) and the end-to-end latency.
 
 ## Looks
 
@@ -86,6 +100,6 @@ The devices talk directly over WebRTC (PeerJS), using PeerJS's public server onl
 there is no backend to deploy. `&peer=host:port` points everything at a self-hosted PeerJS server instead.
 Without a `role` the page offers all modes, including everything on one device (`?role=solo`).
 
-It is one static page (MoveNet via TensorFlow.js + Web Audio + a WebGL shader) plus the model files in `models/`
+It is one static page plus `config.js` (MoveNet via TensorFlow.js + Web Audio + a WebGL shader) plus the model files in `models/`
 (~9 MB, downloaded once per phone). The camera needs HTTPS or `localhost`, so serve it from any HTTPS static
 host, or locally with `python3 -m http.server`.
