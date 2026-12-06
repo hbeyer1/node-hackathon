@@ -47,6 +47,7 @@ Protocol tests (Node 22+): `node --test tests/room-control.test.mjs`.
 - **Piano** is the fourth instrument band, alongside Strings, Flute and Harp. Four soft, slightly
   imperfect synthesized strings follow the current harmony. Select it with Sound on the screen or
   Instrument on the remote; there is no separate piano switch.
+  Even a fully raised playing hand keeps all four notes at or below G5, avoiding the former high, bell-like transposition.
 - **Sound: Piano** fixes the right hand to piano chords; **Sound: Room** follows the left-hand bands.
   In the camera-free demo, drag up/down to change register and left/right to steer the harmony.
 
