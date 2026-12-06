@@ -2,7 +2,18 @@
 // Distances are in torso lengths (shoulder line to hip line), so they don't change with distance to the phone.
 // Heights run 0 (arm hanging) … ~0.5 (shoulder height) … 1 (straight up).
 export const CONFIG = {
-  build: 18,           // shown on the readouts next to the page's own number; raise both together
+  build: 19,           // shown on the readouts next to the page's own number; raise both together
+  // ---- soft foundation and an alternative to the celesta ----
+  subBass: {
+    on: true,           // a quiet mono sine follows the root of every pad chord; no reverb
+    gain: 0.14,
+    attackS: 0.4,
+    releaseS: 0.35,
+  },
+  piano: {
+    on: true,           // fourth band plays felt-piano chords; Keys button or &piano=0 restores celesta
+    minGapS: 0.35,      // prevents rapid hand changes from stacking a dense wall of chords
+  },
   // ---- several people in the room ----
   // The person nearest the phone (the one who looks biggest) leads: full loudness, and their gestures count.
   // Everyone else plays quietly in the background with their own voice and instrument.
@@ -62,7 +73,7 @@ export const CONFIG = {
     xMax: 1.3,         // hand this far out = darkest chords
     smoothS: 0.3,      // seconds for the steering to follow the hand
   },
-  // ---- left hand up/down → instrument (low to high: Strings, Flute, Harp, Celesta) ----
+  // ---- left hand up/down → instrument (low to high: Strings, Flute, Harp, Piano/Celesta) ----
   bands: {
     edges: [0.25, 0.5, 0.75],  // heights of the borders between the 4 bands
     deadZone: 0.04,    // the hand must pass a border by this much before the band switches (no flicker)
