@@ -96,7 +96,8 @@ const DET = Math.max(256, Math.round(num('det', 512) / 32) * 32);   // must be a
 const SEEN = 0.3;             // keypoint score above which a joint counts as seen
 // &lens=ultra uses the phone's ultra-wide back camera (iPhone 11 and later): it sees the whole 4 m width from
 // 1.5 m in front of the phone instead of 3 m, but people look half as big, so the far end is harder to see.
-const LENS = Q.get('lens') === 'ultra' ? 'ultra' : 'wide';
+// It is the default: at 1x a person near the phone fills the picture and the model loses them. &lens=wide = 1x.
+const LENS = Q.get('lens') === 'wide' || Q.get('facing') === 'user' ? 'wide' : 'ultra';
 // the camera's field of view across the long side of the image, degrees (iPhone: wide ≈ 67, ultra-wide ≈ 106)
 let FOV = num('fov', LENS === 'ultra' ? 106 : 67);
 // the GPU backend for the model: 'auto' times WebGPU against WebGL once on this phone and keeps the faster
