@@ -1265,10 +1265,8 @@ function frame(now) {
   ['Right', 'Left'].forEach((k, i) => { const n = voices[k]?.mainNote(); if (arms[k].level > 0.15 && n != null) tgt[i] = hsl(noteHue(n), 0.95, 0.56); });
   for (let i = 0; i < 3; i++) { colA[i] = lerp(colA[i], tgt[0][i], 0.08); colB[i] = lerp(colB[i], tgt[1][i], 0.08); }
 
-  // the person's body pushes out of the orb, a little to the side they stand on
   const S = 0.15 * m, look0 = LOOKS[lookIdx];
-  // everyone is drawn: the nearest few (people.mains) full size, the rest smaller and fainter the further away they are
-  const PC = CFG.people, thick = (look0.liquid ? 0.8 : 1.3) * S / m, near0 = players[0].near || 1;
+  const PC = CFG.people, near0 = players[0].near || 1;
   segBuf.fill(9); handBuf.fill(0);
   players.forEach((p, n) => {
     const pp = p.person, f = p.figPx, main = n < PC.mains, rel = clamp01((p.near || 0) / near0);
@@ -1279,13 +1277,6 @@ function frame(now) {
       const Sp = S * p.size, cx = W * (0.5 + PC.spread * (pp.y / WID * 2 - 1)), cy = H * 0.56 + (S - Sp) * 0.7;
       pp.fig.forEach((v, i) => { const q = f[i]; q.x = lerp(q.x, cx + v.x * Sp, 0.5); q.y = lerp(q.y, cy + v.y * Sp, 0.5); q.v = v.v; });
     }
-    if (n >= NFIG) return;
-    BODY_SEGS.forEach((sg, i) => {
-      if (Math.min(f[sg[0]].v, f[sg[1]].v) < SEEN) return;
-      const pa = toGL(f[sg[0]].x, f[sg[0]].y), pb = toGL(f[sg[1]].x, f[sg[1]].y);
-      segBuf.set([pa[0], pa[1], pb[0], pb[1]], (n * NSEG + i) * 4);
-    });
-    handBuf.set([thick * p.size, p.vis * p.glow, 0.6 + 0.8 * Math.max(p.arms.Right.level, p.arms.Left.level)], n * 3);
   });
   bodyVis = players[0].vis;
   ripBuf.fill(0);
