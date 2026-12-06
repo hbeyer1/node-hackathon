@@ -1129,7 +1129,7 @@ void main() {
     // a line of light round the figure, as in the Caustics look: brightest at a set distance from the bones and
     // fading away on both sides; each colour sits at a slightly different distance, which fringes it
     float fd = min(figD(pw, 0), figD(pw, 1));
-    vec3 dd = fd - vec3(0.31, 0.34, 0.37);
+    vec3 dd = fd - vec3(0.165, 0.19, 0.215);   // how far from the bones the line runs: this sets how slim the body looks
     vec3 ln = exp(-abs(dd) / mix(vec3(uLine.x), vec3(uLine.y), step(0., dd)));
     // white on the colours; where the page itself is white, the line takes the harmony colour so it still shows
     float inC = smoothstep(0.56, 0.3, length(pw));
