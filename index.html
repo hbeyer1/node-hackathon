@@ -1101,7 +1101,18 @@ uniform vec3 uHand[${NFIG}];
 uniform vec3 uColA, uColB;
 uniform sampler2D uSim; uniform vec2 uSimTexel;
 uniform vec4 uLook;             // hand, wave, bubble, fill
-uniform sampler2D uSil; uniform float uSilOn;   // a drawn mask of the figures, used instead of the bone bumps
+uniform sampler2D uSil; uniform float uSilOn;   // the blurred mask of the drawn figures, used instead of the bone bumps
+uniform vec2 uSilSize;
+// read the blurred mask with a smooth (cubic) filter: plain linear filtering shows its pixels as facets in the glass
+vec4 cubicW(float v) { vec4 n = vec4(1., 2., 3., 4.) - v, s = n * n * n;
+  float x = s.x, y = s.y - 4. * s.x, z = s.z - 4. * s.y + 6. * s.x; return vec4(x, y, z, 6. - x - y - z) / 6.; }
+vec2 silSmooth(vec2 uv) {
+  vec2 q = uv * uSilSize - 0.5, f = fract(q); q -= f;
+  vec4 xc = cubicW(f.x), yc = cubicW(f.y), c = q.xxyy + vec2(-0.5, 1.5).xyxy;
+  vec4 sm = vec4(xc.xz + xc.yw, yc.xz + yc.yw), off = (c + vec4(xc.yw, yc.yw) / sm) / uSilSize.xxyy;
+  float sx = sm.x / (sm.x + sm.y), sy = sm.z / (sm.z + sm.w);
+  return mix(mix(texture(uSil, off.yw).rg, texture(uSil, off.xw).rg, sx), mix(texture(uSil, off.yz).rg, texture(uSil, off.xz).rg, sx), sy);
+}
 uniform vec2 uSonic;            // central light amount, how far the waves bend what is seen through them
 uniform float uRings;           // amount of travelling rings
 uniform float uBg;              // 1 = waves run over a field of the two harmony colours instead of black
@@ -1143,14 +1154,8 @@ void main() {
   vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / m, uv = gl_FragCoord.xy / uRes;
   float hgt, hm = figs(p, hgt);
   if (uSilOn > 0.5) {   // the drawn figure takes the place of the bumps: a broad soft slope, deepest along its middle
-    vec2 e = vec2(0.004, 0.004 * uRes.x / uRes.y);
-    float s = (textureLod(uSil, uv, 2.).r * 2. + textureLod(uSil, uv + vec2(e.x, 0.), 2.).r + textureLod(uSil, uv - vec2(e.x, 0.), 2.).r
-             + textureLod(uSil, uv + vec2(0., e.y), 2.).r + textureLod(uSil, uv - vec2(0., e.y), 2.).r) / 6.;
-    float w1 = 0., w2 = 0.;
-    for (int i = 0; i < 6; i++) { float an = float(i) * 1.0472; vec2 dr = vec2(cos(an), sin(an));
-      w1 += textureLod(uSil, uv + dr * e * 2.5, 3.5).r; w2 += textureLod(uSil, uv + dr * e * 6., 4.5).r; }
-    s = 0.4 * s + 0.35 * w1 / 6. + 0.25 * w2 / 6.;
-    hm = 1. - exp(-2.6 * s); hgt = hm;
+    vec2 bl = silSmooth(uv);   // r: lightly blurred shape, g: widely blurred
+    hm = 1. - exp(-2.6 * (0.55 * bl.r + 0.45 * bl.g)); hgt = hm;
   }
   // analytic part of the surface: the hands, plus an optional lens in the middle that breathes with the sound
   float A = hgt * uLook.x;
@@ -1271,7 +1276,23 @@ void main() {
 const progs = {};
 let simOK = false, simW = 0, simH = 0, simTex = [], simFbo = [], simCur = 0;
 // ---- Sonic cut: a white-on-black mask of everybody, drawn from the joints and handed to the Sonic shader ----
-const sil = { cv: null, g: null, tex: null };
+const sil = { cv: null, g: null, tex: null, blurTex: [], blurFbo: [], w: 0, h: 0 };
+// one direction of a blur, two widths at once: r narrow (about 0.5% of the width), g wide (about 2%)
+const SIL_BLUR_FRAG = `#version 300 es
+precision highp float;
+precision highp sampler2D;
+uniform sampler2D uT; uniform vec2 uStep, uTexel; uniform float uFirst;
+out vec4 o;
+void main(){
+  vec2 uv = gl_FragCoord.xy * uTexel;
+  vec2 acc = vec2(0.), wt = vec2(0.);
+  for (int i = -14; i <= 14; i++) {
+    float x = float(i); vec2 w = vec2(exp(-x * x / 7.), exp(-x * x / 110.));
+    vec4 t = uFirst > 0.5 ? textureLod(uT, uv + uStep * x, 1.4).rrrr : texture(uT, uv + uStep * x);
+    acc += w * t.rg; wt += w;
+  }
+  o = vec4(acc / wt, 0., 1.);
+}`;
 function silCapsule(c, a, b, ra, rb) {   // a tapered bone
   const dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy) || 1, nx = -dy / L, ny = dx / L;
   c.beginPath(); c.moveTo(a.x + nx * ra, a.y + ny * ra); c.lineTo(b.x + nx * rb, b.y + ny * rb);
@@ -1340,6 +1361,29 @@ function silStep(look) {
   gl.generateMipmap(gl.TEXTURE_2D);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  // blur it properly (across, then down) into a small high-precision texture; the Sonic shader reads that
+  const w = 384, h = Math.max(24, Math.round(w * mh / mw));
+  if (sil.w !== w || sil.h !== h) {
+    sil.w = w; sil.h = h;
+    for (let i = 0; i < 2; i++) {
+      sil.blurTex[i] = sil.blurTex[i] || gl.createTexture(); sil.blurFbo[i] = sil.blurFbo[i] || gl.createFramebuffer();
+      gl.bindTexture(gl.TEXTURE_2D, sil.blurTex[i]);
+      if (simOK) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, sil.blurFbo[i]);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sil.blurTex[i], 0);
+    }
+  }
+  const Bp = progs.silBlur;
+  gl.useProgram(Bp.p); gl.viewport(0, 0, w, h); gl.uniform1i(Bp.u('uT'), 1); gl.uniform2f(Bp.u('uTexel'), 1 / w, 1 / h);
+  gl.bindTexture(gl.TEXTURE_2D, sil.tex); gl.uniform1f(Bp.u('uFirst'), 1); gl.uniform2f(Bp.u('uStep'), 1 / w, 0);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, sil.blurFbo[0]); gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.bindTexture(gl.TEXTURE_2D, sil.blurTex[0]); gl.uniform1f(Bp.u('uFirst'), 0); gl.uniform2f(Bp.u('uStep'), 0, 1 / h);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, sil.blurFbo[1]); gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.bindTexture(gl.TEXTURE_2D, sil.blurTex[1]);   // stays on unit 1 for the Sonic shader
   gl.activeTexture(gl.TEXTURE0);
 }
 
@@ -1357,6 +1401,7 @@ function initGL() {
     return { p, u: n => cache[n] ??= gl.getUniformLocation(p, n) };
   };
   progs.orb = mk(FRAG); progs.liquid = mk(LIQUID_FRAG); progs.sim = mk(SIM_FRAG); progs.caustic = mk(CAUSTIC_FRAG);
+  progs.silBlur = mk(SIL_BLUR_FRAG);
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
   gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
@@ -1496,6 +1541,7 @@ function frame(now) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     }
     pending = [];
+    if (look.sil && look.liquid && !look.prog) silStep(look);
     const P = look.liquid ? progs[look.prog || 'liquid'] : progs.orb;
     gl.useProgram(P.p); gl.viewport(0, 0, glc.width, glc.height);
     gl.uniform2f(P.u('uRes'), glc.width, glc.height); gl.uniform1f(P.u('uTime'), t); gl.uniform1f(P.u('uLevel'), level);
@@ -1506,8 +1552,7 @@ function frame(now) {
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, simOK ? simTex[simCur] : null);
       gl.uniform1i(P.u('uSim'), 0); gl.uniform2f(P.u('uSimTexel'), 1 / (simW || 1), 1 / (simH || 1));
       if (!look.prog) {
-        if (look.sil) silStep(look);
-        gl.uniform1i(P.u('uSil'), 1); gl.uniform1f(P.u('uSilOn'), look.sil ? 1 : 0);
+        gl.uniform1i(P.u('uSil'), 1); gl.uniform1f(P.u('uSilOn'), look.sil ? 1 : 0); gl.uniform2f(P.u('uSilSize'), sil.w || 1, sil.h || 1);
         gl.uniform4f(P.u('uLook'), look.hand, simOK ? look.wave : 0, look.bubble, look.fill);
         gl.uniform2f(P.u('uSonic'), look.orb || 0, look.refr || 0);
         gl.uniform1f(P.u('uRings'), look.rings || 0); gl.uniform1f(P.u('uBg'), look.bg || 0);
@@ -1844,7 +1889,7 @@ function onHubData(name, d) {
 // ---------- latency stats ----------
 // Shown at the top of every readout: the page's version and config.js's. If they differ, or are older than
 // expected, the browser is still holding an old copy.
-const BUILD = 27, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
+const BUILD = 28, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
 const stat = { fps: 0, infer: 0, age: null, frames: 0, t0: performance.now(), delegate: '-', lens: LENS };
 const ema = (old, v, k = 0.1) => old ? old + (v - old) * k : v;
 function updateHud() {
