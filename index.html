@@ -1050,7 +1050,12 @@ float smin(float a, float b, float k) {
   float h = clamp(0.5 + 0.5 * (b - a) / k, 0., 1.);
   return mix(b, a, h) - k * h * (1. - h);
 }
-// smooth organic human silhouette (round head, soft neck, filled torso, smooth limbs — no stick-figure lines)
+float sdTaper(vec2 p, vec2 a, vec2 b, float ra, float rb) {
+  vec2 pa = p - a, ba = b - a;
+  float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0., 1.);
+  return length(pa - ba * h) - mix(ra, rb, h);
+}
+// super-smooth organic human silhouette using tapered limbs (zero joint bulges, zero boxy hips)
 float silOne(vec2 p, int k, out float headGlow) {
   headGlow = 0.;
   vec3 hd = uHand[k];
@@ -1062,41 +1067,46 @@ float silOne(vec2 p, int k, out float headGlow) {
   vec4 ll1 = uSeg[base + 10], ll2 = uSeg[base + 11], rl1 = uSeg[base + 12], rl2 = uSeg[base + 13];
   vec4 ns = uSeg[base + 16];
   float d = 1.;
-  float smoothK = r * 1.15;
-  // filled torso: smooth capsule between shoulder & hip midpoints, plus rounded shoulders and hips
+  // smoothly sculpted full-width torso bridging shoulders, ribs, waist, and pelvis with zero gaps
   if (sh.x < 5. && hip.x < 5.) {
     vec2 shM = 0.5 * (sh.xy + sh.zw), hipM = 0.5 * (hip.xy + hip.zw);
-    float dTorso = sdSeg(p, shM, hipM) - r * 0.92;
-    float dSh = sdSeg(p, sh.xy, sh.zw) - r * 0.56;
-    float dHip = sdSeg(p, hip.xy, hip.zw) - r * 0.50;
-    d = smin(dTorso, dSh, smoothK * 0.95);
-    d = smin(d, dHip, smoothK * 0.95);
-    // smooth oval head + slender neck
+    float sw = length(sh.xy - sh.zw), hw = length(hip.xy - hip.zw);
+    float dCore = sdTaper(p, mix(shM, hipM, 0.14), mix(shM, hipM, 0.90), max(sw * 0.46, r * 1.1), max(hw * 0.48, r * 0.9));
+    float dSideL = sdTaper(p, sh.xy, hip.xy, r * 0.42, r * 0.42);
+    float dSideR = sdTaper(p, sh.zw, hip.zw, r * 0.42, r * 0.42);
+    float dSh = sdTaper(p, sh.xy, sh.zw, r * 0.46, r * 0.46);
+    float dPelvis = sdTaper(p, hip.xy, hip.zw, r * 0.48, r * 0.48);
+    d = smin(dCore, dSh, r * 0.95);
+    d = smin(d, dPelvis, r * 0.95);
+    d = smin(d, dSideL, r * 0.90);
+    d = smin(d, dSideR, r * 0.90);
+    // smooth oval head + graceful slender neck
     if (ns.x < 5.) {
       vec2 up = ns.xy - shM;
       float upL = max(length(up), 1e-4);
-      vec2 hc = ns.xy + (up / upL) * (r * 0.38);
+      vec2 hc = ns.xy + (up / upL) * (r * 0.34);
       vec2 hp = p - hc;
-      float dHead = length(vec2(hp.x * 1.12, hp.y * 0.92)) - r * 1.10;
-      float dNeck = sdSeg(p, shM, hc) - r * 0.36;
-      d = smin(d, dNeck, r * 0.65);
+      float dHead = length(vec2(hp.x * 1.08, hp.y * 0.92)) - r * 1.12;
+      float dNeck = sdTaper(p, shM, hc, r * 0.42, r * 0.34);
+      d = smin(d, dNeck, r * 0.70);
       d = smin(d, dHead, r * 0.50);
-      headGlow = smoothstep(r * 1.25, -r * 0.2, dHead);
+      headGlow = smoothstep(r * 1.2, -r * 0.25, dHead);
     }
   } else if (ns.x < 5.) {
-    float dHead = length((p - ns.xy) * vec2(1.12, 0.92)) - r * 1.12;
+    float dHead = length((p - ns.xy) * vec2(1.08, 0.92)) - r * 1.12;
     d = min(d, dHead);
-    headGlow = smoothstep(r * 1.25, -r * 0.2, dHead);
+    headGlow = smoothstep(r * 1.2, -r * 0.25, dHead);
   }
-  // smooth arms and legs blended organically into torso
-  if (la1.x < 5.) d = smin(d, sdSeg(p, la1.xy, la1.zw) - r * 0.46, smoothK * 0.85);
-  if (la2.x < 5.) d = smin(d, sdSeg(p, la2.xy, la2.zw) - r * 0.38, smoothK * 0.7);
-  if (ra1.x < 5.) d = smin(d, sdSeg(p, ra1.xy, ra1.zw) - r * 0.46, smoothK * 0.85);
-  if (ra2.x < 5.) d = smin(d, sdSeg(p, ra2.xy, ra2.zw) - r * 0.38, smoothK * 0.7);
-  if (ll1.x < 5.) d = smin(d, sdSeg(p, ll1.xy, ll1.zw) - r * 0.56, smoothK * 0.85);
-  if (ll2.x < 5.) d = smin(d, sdSeg(p, ll2.xy, ll2.zw) - r * 0.44, smoothK * 0.7);
-  if (rl1.x < 5.) d = smin(d, sdSeg(p, rl1.xy, rl1.zw) - r * 0.56, smoothK * 0.85);
-  if (rl2.x < 5.) d = smin(d, sdSeg(p, rl2.xy, rl2.zw) - r * 0.44, smoothK * 0.7);
+  // continuously tapered arms with fluid shoulder/elbow transitions
+  if (la1.x < 5.) d = smin(d, sdTaper(p, la1.xy, la1.zw, r * 0.46, r * 0.34), r * 0.75);
+  if (la2.x < 5.) d = smin(d, sdTaper(p, la2.xy, la2.zw, r * 0.34, r * 0.24), r * 0.42);
+  if (ra1.x < 5.) d = smin(d, sdTaper(p, ra1.xy, ra1.zw, r * 0.46, r * 0.34), r * 0.75);
+  if (ra2.x < 5.) d = smin(d, sdTaper(p, ra2.xy, ra2.zw, r * 0.34, r * 0.24), r * 0.42);
+  // continuously tapered legs with fluid hip/knee transitions
+  if (ll1.x < 5.) d = smin(d, sdTaper(p, ll1.xy, ll1.zw, r * 0.50, r * 0.38), r * 0.78);
+  if (ll2.x < 5.) d = smin(d, sdTaper(p, ll2.xy, ll2.zw, r * 0.38, r * 0.26), r * 0.42);
+  if (rl1.x < 5.) d = smin(d, sdTaper(p, rl1.xy, rl1.zw, r * 0.50, r * 0.38), r * 0.78);
+  if (rl2.x < 5.) d = smin(d, sdTaper(p, rl2.xy, rl2.zw, r * 0.38, r * 0.26), r * 0.42);
   return d;
 }
 float silMaskAll(vec2 p, out float aura, out float headG) {
@@ -1106,8 +1116,8 @@ float silMaskAll(vec2 p, out float aura, out float headG) {
     if (vis < 0.01) continue;
     float hg;
     float d = silOne(p, k, hg);
-    float sm = smoothstep(0.014, -0.012, d) * vis;
-    float au = exp(-max(d, 0.) * 28.) * 0.42 * vis;
+    float sm = smoothstep(0.022, -0.024, d) * vis;
+    float au = exp(-max(d, 0.) * 20.) * 0.50 * vis;
     m = max(m, sm);
     aura = max(aura, au);
     headG = max(headG, hg * vis);
@@ -1158,29 +1168,23 @@ void main() {
   vec3 tint = mix(uColA, uColB, 0.5 + 0.5 * sin(p.x * 2.5 + p.y * 1.7 + uTime * 0.2));
   col *= mix(vec3(0.92, 0.96, 1.), tint * 1.5, 0.25);
   float silM = 0., silAura = 0., silHead = 0.;
+  vec3 auroraCol = vec3(0.);
   if (uBg > 0.) {
-    // subtle music-reactive drift and multi-colour aurora mesh gradient
+    // subtle music-reactive drift and curated 4-colour aurora mesh gradient (direct sRGB, no muddy washout)
     vec2 drift = vec2(sin(uTime * 0.65), cos(uTime * 0.52)) * (0.008 + 0.018 * uLevel);
     vec2 pc = pw - drift + g * 0.35;
-    float tf = uTime * 0.22 + uLevel * 0.25;
-    vec2 c0 = vec2(cos(tf * 0.7), sin(tf * 0.6)) * 0.26;
-    vec2 c1 = vec2(cos(tf * 0.55 + 1.8), sin(tf * 0.75 + 1.2)) * 0.28;
-    vec2 c2 = vec2(cos(tf * 0.65 + 3.5), sin(tf * 0.5 + 3.1)) * 0.28;
-    vec2 c3 = vec2(cos(tf * 0.5 + 5.0), sin(tf * 0.65 + 4.7)) * 0.26;
-    float w0 = exp(-dot(pc - c0, pc - c0) * 11.5);
-    float w1 = exp(-dot(pc - c1, pc - c1) * 11.5);
-    float w2 = exp(-dot(pc - c2, pc - c2) * 11.5);
-    float w3 = exp(-dot(pc - c3, pc - c3) * 11.5);
-    vec3 field = (uColA * w0 + uColB * w1 + uColC * w2 + uColD * w3) / max(w0 + w1 + w2 + w3, 1e-4);
-    field = mix(field, vec3(1.), 0.06 * exp(-dot(pc, pc) * 5.));             // subtle luminous center
-    // smooth contrasting silhouette inside the blob (radiant warm gold -> coral-rose gradient)
+    float tf = uTime * 0.20 + uLevel * 0.22;
+    vec2 c0 = vec2(cos(tf * 0.65), sin(tf * 0.55)) * 0.26;
+    vec2 c1 = vec2(cos(tf * 0.50 + 1.65), sin(tf * 0.70 + 1.15)) * 0.29;
+    vec2 c2 = vec2(cos(tf * 0.60 + 3.25), sin(tf * 0.48 + 2.95)) * 0.29;
+    vec2 c3 = vec2(cos(tf * 0.48 + 4.85), sin(tf * 0.62 + 4.55)) * 0.26;
+    float w0 = exp(-dot(pc - c0, pc - c0) * 10.0);
+    float w1 = exp(-dot(pc - c1, pc - c1) * 10.0);
+    float w2 = exp(-dot(pc - c2, pc - c2) * 10.0);
+    float w3 = exp(-dot(pc - c3, pc - c3) * 10.0);
+    auroraCol = (uColA * w0 + uColB * w1 + uColC * w2 + uColD * w3) / max(w0 + w1 + w2 + w3, 1e-4);
+    auroraCol = mix(auroraCol, vec3(1.), 0.05 * exp(-dot(pc, pc) * 5.5));
     silM = silMaskAll(p - drift * 0.5, silAura, silHead);
-    vec3 silLo = mix(vec3(1.0, 0.42, 0.25), vec3(1.0, 0.28, 0.58), 0.5 + 0.5 * sin(p.y * 3.8 + uTime * 0.35));
-    vec3 silHi = vec3(1.0, 0.86, 0.42);
-    vec3 silCol = mix(silLo, silHi, 0.30 + 0.50 * silHead + 0.15 * uLevel);
-    field = mix(field, silCol * 1.15, silAura * 0.45);
-    field *= 1.38 * max(0.35, 1. + dot(g, vec2(-0.9, 1.1)));
-    col = field + col * 0.55;
   }
   // milky body inside the hand, with the same colour split along its outline
   vec2 gm = vec2(dFdx(hm), dFdy(hm)) * m;
@@ -1198,18 +1202,18 @@ void main() {
   if (uBg == 0.) col *= 1. - 0.35 * smoothstep(0.3, 1.1, length(p));
   vec3 outc = 1. - exp(-col * 1.25);
   if (uBg > 0.) {
-    // blend vivid luminous contrasting silhouette cleanly after tone-mapping
-    vec3 silLo2 = mix(vec3(1.0, 0.50, 0.32), vec3(1.0, 0.36, 0.62), 0.5 + 0.5 * sin(p.y * 3.8 + uTime * 0.35));
-    vec3 silHi2 = vec3(1.0, 0.88, 0.52);
-    vec3 silFinal = mix(silLo2, silHi2, 0.35 + 0.50 * silHead + 0.12 * uLevel);
-    outc = mix(outc, silFinal, silM * 0.88);
+    // use the vivid curated aurora mesh directly, then blend a super-smooth luminous frosted-pearl silhouette
+    outc = auroraCol;
+    vec3 silTint = mix(vec3(1.0, 0.96, 0.99), vec3(1.0, 0.99, 0.94), 0.4 + 0.6 * silHead);
+    outc = mix(outc, silTint, silAura * 0.26);
+    outc = mix(outc, silTint, silM * 0.78);
     // soft-edged circle on a white page; breathes and sways gently with the music
     vec2 drift = vec2(sin(uTime * 0.65), cos(uTime * 0.52)) * (0.008 + 0.018 * uLevel);
     vec2 pd = pw - drift;
     float ang = atan(pd.y, pd.x);
     float wobble = (0.005 + 0.014 * uLevel) * (sin(ang * 3. + uTime * 0.9) * 0.6 + cos(ang * 2. - uTime * 0.7) * 0.4);
     float Rc = 0.43 + 0.035 * uLevel + wobble;
-    outc = mix(vec3(1.), outc, max(smoothstep(Rc * 1.22, Rc * 0.6, length(pd)), max(hm * 0.88, silM * 0.82)));
+    outc = mix(vec3(1.), outc, max(smoothstep(Rc * 1.22, Rc * 0.6, length(pd)), max(hm * 0.88, silM * 0.72)));
   }
   o = vec4(outc, 1.);
 }`;
@@ -1321,7 +1325,13 @@ function hsl(h, s, l) { // -> [r,g,b] 0..1
   const f = n => { const k = (n + h / 30) % 12, a = s * Math.min(l, 1 - l); return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); };
   return [f(0), f(8), f(4)];
 }
-const colA = [0.19, 0.38, 1], colB = [0.5, 0.3, 1], colC = [1, 0.45, 0.65], colD = [0.25, 0.85, 0.95];
+const colA = [0.227, 0.176, 0.749], colB = [0.071, 0.761, 0.914], colC = [0.769, 0.443, 0.929], colD = [0.965, 0.310, 0.349];
+// Curated aurora mesh-gradient palettes: calm (Mesh Gradient Aurora), mid (Warm Sunset), dark (Neon Twilight)
+const PALETTES = [
+  [[0.227, 0.176, 0.749], [0.071, 0.761, 0.914], [0.769, 0.443, 0.929], [0.965, 0.310, 0.349]], // #3A2DBF, #12C2E9, #C471ED, #F64F59
+  [[0.388, 0.400, 0.945], [0.545, 0.361, 0.965], [0.957, 0.247, 0.369], [0.961, 0.620, 0.043]], // #6366F1, #8B5CF6, #F43F5E, #F59E0B
+  [[0.114, 0.306, 0.847], [0.024, 0.714, 0.831], [0.925, 0.282, 0.600], [0.063, 0.725, 0.506]], // #1D4ED8, #06B6D4, #EC4899, #10B981
+];
 const segBuf = new Float32Array(NSEG * NFIG * 4), handBuf = new Float32Array(NFIG * 3), ripBuf = new Float32Array(16);
 const ripples = []; // {x, y, t0, amp} in shader coords
 let level = 0, bodyVis = 0;
@@ -1351,16 +1361,18 @@ function frame(now) {
     rawLevel = Math.max(rawLevel * 0.5, clamp01(Math.sqrt(s / wave.length) * 4));
   }
   level = lerp(level, rawLevel, 0.08);
-  // colours: the harmony sets a rich 4-tone palette; each moving arm tints one of the primary colours with its note
+  // colours: smoothly morph between curated aurora palettes based on harmony, with gentle note tinting
   harmony.shown = lerp(harmony.shown, CHORDS[harmony.key].color, 0.02);
-  const hue = 225 + harmony.shown * 130 + 14 * Math.sin(t * 0.18);
-  const tgt = [
-    hsl(hue % 360, 0.96, 0.52),
-    hsl((hue + 52) % 360, 0.95, 0.54),
-    hsl((hue + 115) % 360, 0.96, 0.56),
-    hsl((hue - 58 + 360) % 360, 0.92, 0.48),
-  ];
-  ['Right', 'Left'].forEach((k, i) => { const n = voices[k]?.mainNote(); if (arms[k].level > 0.15 && n != null) tgt[i] = hsl(noteHue(n), 0.95, 0.58); });
+  const pPos = clamp01(harmony.shown + 0.08 * Math.sin(t * 0.15)) * (PALETTES.length - 1);
+  const pIdx = Math.min(PALETTES.length - 2, Math.floor(pPos)), pFrac = pPos - pIdx;
+  const tgt = [0, 1, 2, 3].map(ci => [0, 1, 2].map(k => lerp(PALETTES[pIdx][ci][k], PALETTES[pIdx + 1][ci][k], pFrac)));
+  ['Right', 'Left'].forEach((k, i) => {
+    const n = voices[k]?.mainNote();
+    if (arms[k].level > 0.15 && n != null) {
+      const nc = hsl(noteHue(n), 0.92, 0.58);
+      tgt[i] = tgt[i].map((v, c) => lerp(v, nc[c], 0.35));
+    }
+  });
   for (let i = 0; i < 3; i++) {
     colA[i] = lerp(colA[i], tgt[0][i], 0.06); colB[i] = lerp(colB[i], tgt[1][i], 0.06);
     colC[i] = lerp(colC[i], tgt[2][i], 0.06); colD[i] = lerp(colD[i], tgt[3][i], 0.06);
