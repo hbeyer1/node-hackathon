@@ -36,8 +36,9 @@ the visual looks below. Links, relative to wherever the page is hosted:
 **Several people can be in the room** (up to 6, `people` in `config.js`), walking in and out. The person nearest
 the phone leads: they are at full loudness and their gestures count (kick, crouch, steering the chords). Everyone
 else plays quietly in the background with their own right-hand voice and their own instrument. When someone else
-comes clearly nearer, they take over with a short crossfade. The screen draws the two nearest people as figures and
-shows everyone as a dot on the room map. With several people in view, everyone is placed from one phone.
+comes clearly nearer, they take over with a short crossfade. The screen draws everyone: the two nearest people
+(`people.mains`) full size and the rest as smaller, fainter silhouettes, and shows everyone as a dot on the room map.
+With several people in view, everyone is placed from one phone.
 
 Everything is measured against your own body (in torso lengths from the hips), so it works anywhere in the room.
 
