@@ -63,7 +63,7 @@ export function controlChannel(room) {
 export function validPatch(patch, state) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return {};
   const result = {};
-  for (const key of ['bassOn', 'pianoOn']) if (typeof patch[key] === 'boolean') result[key] = patch[key];
+  if (typeof patch.bassOn === 'boolean') result.bassOn = patch.bassOn;
   if (typeof patch.bassVolume === 'number' && Number.isFinite(patch.bassVolume)) {
     result.bassVolume = Math.min(100, Math.max(0, Math.round(patch.bassVolume)));
   }

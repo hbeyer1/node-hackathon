@@ -18,7 +18,7 @@ Open the screen with `?role=view`, then use **Phone remote** to copy its link to
 Everything joins the single shared **node** room automatically — no code entry or pairing step.
 Keep just one sound/visual screen open so multiple screens do not play the same music.
 
-The remote chooses any background and instrument, switches Bass on/off and Piano chords/Celesta,
+The remote chooses any background and instrument, switches Bass on/off,
 and adjusts bass volume from silent to the normal configured level. It stays silent and requests no camera.
 The room screen still needs one local tap/key press to allow sound; a network command cannot bypass
 the browser's audio permission.
@@ -42,15 +42,15 @@ Protocol tests (Node 22+): `node --test tests/room-control.test.mjs`.
   It starts on: a stronger centred sine, a mellow triangle an octave up, and a quiet, gently detuned
   stereo body above that. Only the higher layer spreads out; the chest-weight low end stays mono.
   This replaces the earlier nasal harmonic stack rather than simply making that stack louder.
-- **Keys: Piano chords/Celesta** changes only the fourth instrument band. Piano is the default: four
-  soft, slightly imperfect synthesized strings follow the current harmony, rather than the old FM bell.
-  The other three instruments, gesture mapping, camera tracking and visual looks are unchanged.
+- **Piano** is the fourth instrument band, alongside Strings, Flute and Harp. Four soft, slightly
+  imperfect synthesized strings follow the current harmony. Select it with Sound on the screen or
+  Instrument on the remote; there is no separate piano switch.
 - **Sound: Piano** fixes the right hand to piano chords; **Sound: Room** follows the left-hand bands.
   In the camera-free demo, drag up/down to change register and left/right to steer the harmony.
 
-`config.js` has `subBass` (level, `body`, upper-body `width`, and envelopes) and `piano` (default and chord density).
+`config.js` has `subBass` (level, `body`, upper-body `width`, and envelopes) and `piano` (chord density).
 Set `subBass.body` to `0` for just the deep sine, or `width` to `0` for a centred upper layer too.
-For an old-sound comparison, open `?role=demo&bass=0&piano=0`. No shimmer or tape effects are added
+No shimmer or tape effects are added
 to the live room. The existing pad keeps playing; piano chords sit above it. All sound remains Web Audio
 synthesis, not acoustic piano samples. New synthesis helpers live in `room-sound.js`.
 
@@ -63,7 +63,7 @@ and piano-chord headroom/release. Filtered checks approximate bass roll-off; the
 ```
           left wall (y = 0): calm chords
         ┌───────────────────────────────────────┐
-  phone ▶  Strings  │  Flute  │  Harp  │ Celesta │
+  phone ▶  Strings  │  Flute  │  Harp  │  Piano  │
  (0, 2) │        z: 0 m → 8 m along the room    │
         └───────────────────────────────────────┘
           right wall (y = 4 m): darker chords
@@ -93,7 +93,7 @@ Everything is measured against your own body (in torso lengths from the hips), s
   chord. The more the arm moves, the louder and brighter; when it stops, the note fades.
 - **Right hand out to the side** steers the harmony: close to the body the chords stay calm and at home, far out
   they get darker.
-- **Left hand height picks the instrument**, in 4 bands from low to high: Strings, Flute, Harp, Piano (or Celesta). A border
+- **Left hand height picks the instrument**, in 4 bands from low to high: Strings, Flute, Harp, Piano. A border
   only counts once the hand is clearly past it, so it doesn't flicker. The left arm itself is silent.
 - Loop recording is **off** for now (`loop.on` in `config.js`); holding both hands together for about 2 s still
   stops the beat. When on: **both hands together, then let go** records a loop of what the right arm plays for 8 beats: a rising beep
