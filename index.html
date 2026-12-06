@@ -288,6 +288,9 @@ const LOOKS = [
   { name: 'Pulse', liquid: true, hand: 1.0, wave: 1.2, bubble: 1, fill: 1, drops: 0 },
   { name: 'Caustics', liquid: true, prog: 'caustic', drops: 1.2 },
   { name: 'Orb', liquid: false },
+  // Sonic exactly as it is, but its figure is a slender drawn silhouette (small head, long legs, limbs running
+  // out to points) with a broad soft edge, instead of the stick figure
+  { name: 'Sonic cut', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, sil: true, scale: 1.3 },
 ];
 let lookIdx = Math.max(0, LOOKS.findIndex(l => l.name.toLowerCase() === (new URLSearchParams(location.search).get('look') || '').toLowerCase()));
 const SOUND_MODES = ['Room', ...ZONES.map(z => z.name)];   // 'Room' = by where you stand; the others fix one
@@ -1041,6 +1044,7 @@ uniform vec3 uHand[${NFIG}];
 uniform vec3 uColA, uColB;
 uniform sampler2D uSim; uniform vec2 uSimTexel;
 uniform vec4 uLook;             // hand, wave, bubble, fill
+uniform sampler2D uSil; uniform float uSilOn;   // a drawn mask of the figures, used instead of the bone bumps
 uniform vec2 uSonic;            // central light amount, how far the waves bend what is seen through them
 uniform float uRings;           // amount of travelling rings
 uniform float uBg;              // 1 = waves run over a field of the two harmony colours instead of black
@@ -1079,6 +1083,16 @@ void main() {
   float m = min(uRes.x, uRes.y);
   vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / m, uv = gl_FragCoord.xy / uRes;
   float hgt, hm = figs(p, hgt);
+  if (uSilOn > 0.5) {   // the drawn figure takes the place of the bumps: a broad soft slope, deepest along its middle
+    vec2 e = vec2(0.004, 0.004 * uRes.x / uRes.y);
+    float s = (textureLod(uSil, uv, 2.).r * 2. + textureLod(uSil, uv + vec2(e.x, 0.), 2.).r + textureLod(uSil, uv - vec2(e.x, 0.), 2.).r
+             + textureLod(uSil, uv + vec2(0., e.y), 2.).r + textureLod(uSil, uv - vec2(0., e.y), 2.).r) / 6.;
+    float w1 = 0., w2 = 0.;
+    for (int i = 0; i < 6; i++) { float an = float(i) * 1.0472; vec2 dr = vec2(cos(an), sin(an));
+      w1 += textureLod(uSil, uv + dr * e * 2.5, 3.5).r; w2 += textureLod(uSil, uv + dr * e * 6., 4.5).r; }
+    s = 0.4 * s + 0.35 * w1 / 6. + 0.25 * w2 / 6.;
+    hm = 1. - exp(-2.6 * s); hgt = hm;
+  }
   // analytic part of the surface: the hands, plus an optional lens in the middle that breathes with the sound
   float A = hgt * uLook.x;
   float R = 0.15 + 0.12 * uLevel;
@@ -1194,6 +1208,65 @@ void main() {
 }`;
 const progs = {};
 let simOK = false, simW = 0, simH = 0, simTex = [], simFbo = [], simCur = 0;
+// ---- Sonic cut: a white-on-black mask of everybody, drawn from the joints and handed to the Sonic shader ----
+const sil = { cv: null, g: null, tex: null };
+function silCapsule(c, a, b, ra, rb) {   // a tapered bone
+  const dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy) || 1, nx = -dy / L, ny = dx / L;
+  c.beginPath(); c.moveTo(a.x + nx * ra, a.y + ny * ra); c.lineTo(b.x + nx * rb, b.y + ny * rb);
+  c.lineTo(b.x - nx * rb, b.y - ny * rb); c.lineTo(a.x - nx * ra, a.y - ny * ra); c.closePath(); c.fill();
+  c.beginPath(); c.arc(a.x, a.y, ra, 0, 7); c.fill(); c.beginPath(); c.arc(b.x, b.y, rb, 0, 7); c.fill();
+}
+function silStep(look) {
+  const mw = 1024, mh = Math.max(64, Math.round(mw * H / W));
+  if (!sil.cv) { sil.cv = document.createElement('canvas'); sil.g = sil.cv.getContext('2d'); sil.tex = gl.createTexture(); }
+  if (sil.cv.width !== mw || sil.cv.height !== mh) { sil.cv.width = mw; sil.cv.height = mh; }
+  const c = sil.g, sx = mw / W, k = look.scale || 1;
+  c.globalAlpha = 1; c.fillStyle = '#000'; c.fillRect(0, 0, mw, mh); c.fillStyle = '#fff';
+  players.forEach(p => {
+    if (p.vis < 0.03) return;
+    const f = p.figPx, ok = i => f[i].v >= SEEN;
+    if (!(ok(L_SH) && ok(R_SH) && ok(L_HIP) && ok(R_HIP))) return;
+    const hx = (f[L_HIP].x + f[R_HIP].x) / 2, hy = (f[L_HIP].y + f[R_HIP].y) / 2, shx = (f[L_SH].x + f[R_SH].x) / 2;
+    const root = i => i === L_SH || i === L_EL || i === L_WR ? L_SH : i === R_SH || i === R_EL || i === R_WR ? R_SH
+      : i === L_HIP || i === L_KN || i === L_AN ? L_HIP : i === R_HIP || i === R_KN || i === R_AN ? R_HIP : -1;
+    const P = i => {   // narrow shoulders and hips, longer legs
+      let x = f[i].x, y = f[i].y; const r = root(i), arm = r === L_SH || r === R_SH;
+      if (r >= 0) x -= (f[r].x - (arm ? shx : hx)) * (arm ? 0.4 : 0.5);
+      if (y > hy) y = hy + (y - hy) * 1.3;
+      return { x: (hx + (x - hx) * k) * sx, y: (H * 0.45 + (y - hy) * k) * sx };
+    };
+    const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+    const past = (a, b, len) => { const L = Math.hypot(b.x - a.x, b.y - a.y) || 1; return { x: b.x + (b.x - a.x) / L * len, y: b.y + (b.y - a.y) / L * len }; };
+    const sh = mid(P(L_SH), P(R_SH)), hip = mid(P(L_HIP), P(R_HIP));
+    const B = p.silB = lerp(p.silB || 0, 3.4 * Math.hypot(sh.x - hip.x, sh.y - hip.y), p.silB ? 0.1 : 1);   // body height
+    c.globalAlpha = Math.min(1, p.vis * (p.glow ?? 1) * 1.2);
+    const bone = (a, b, ra, rb) => silCapsule(c, a, b, ra * B, rb * B);
+    c.lineJoin = 'round'; c.lineWidth = 0.02 * B; c.strokeStyle = '#fff';
+    const a = P(L_SH), b = P(R_SH), d = P(R_HIP), e = P(L_HIP), wl = mid(a, e), wr = mid(b, d), wc = mid(wl, wr);
+    wl.x += (wc.x - wl.x) * 0.3; wr.x += (wc.x - wr.x) * 0.3;          // a waist
+    c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); c.quadraticCurveTo(wr.x, wr.y, d.x, d.y);
+    c.lineTo(e.x, e.y); c.quadraticCurveTo(wl.x, wl.y, a.x, a.y); c.closePath(); c.fill(); c.stroke();
+    if (ok(NOSE)) { const hd = P(NOSE); hd.y -= 0.02 * B; bone(hd, sh, 0.012, 0.018);
+      c.beginPath(); c.ellipse(hd.x, hd.y, 0.032 * B, 0.05 * B, 0, 0, 7); c.fill(); }
+    [[L_SH, L_EL, L_WR], [R_SH, R_EL, R_WR]].forEach(([s0, el, wr]) => {
+      if (ok(el)) bone(P(s0), P(el), 0.022, 0.014);
+      if (ok(el) && ok(wr)) bone(P(el), past(P(el), P(wr), 0.03 * B), 0.014, 0.003);
+    });
+    [[L_HIP, L_KN, L_AN], [R_HIP, R_KN, R_AN]].forEach(([h0, kn, an]) => {
+      if (ok(kn)) bone(P(h0), P(kn), 0.038, 0.022);
+      if (ok(kn) && ok(an)) bone(P(kn), past(P(kn), P(an), 0.03 * B), 0.022, 0.003);
+    });
+  });
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, sil.tex);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sil.cv);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.activeTexture(gl.TEXTURE0);
+}
+
 function initGL() {
   if (!gl) return;
   const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
@@ -1305,7 +1378,7 @@ function frame(now) {
       const pa = toGL(f[sg[0]].x, f[sg[0]].y), pb = toGL(f[sg[1]].x, f[sg[1]].y);
       segBuf.set([pa[0], pa[1], pb[0], pb[1]], (n * NSEG + i) * 4);
     });
-    handBuf.set([thick * p.size, p.vis * p.glow, 0.6 + 0.8 * Math.max(p.arms.Right.level, p.arms.Left.level)], n * 3);
+    handBuf.set([thick * p.size, look0.sil ? 0 : p.vis * p.glow, 0.6 + 0.8 * Math.max(p.arms.Right.level, p.arms.Left.level)], n * 3);
   });
   bodyVis = players[0].vis;
   ripBuf.fill(0);
@@ -1356,6 +1429,8 @@ function frame(now) {
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, simOK ? simTex[simCur] : null);
       gl.uniform1i(P.u('uSim'), 0); gl.uniform2f(P.u('uSimTexel'), 1 / (simW || 1), 1 / (simH || 1));
       if (!look.prog) {
+        if (look.sil) silStep(look);
+        gl.uniform1i(P.u('uSil'), 1); gl.uniform1f(P.u('uSilOn'), look.sil ? 1 : 0);
         gl.uniform4f(P.u('uLook'), look.hand, simOK ? look.wave : 0, look.bubble, look.fill);
         gl.uniform2f(P.u('uSonic'), look.orb || 0, look.refr || 0);
         gl.uniform1f(P.u('uRings'), look.rings || 0); gl.uniform1f(P.u('uBg'), look.bg || 0);
@@ -1692,7 +1767,7 @@ function onHubData(name, d) {
 // ---------- latency stats ----------
 // Shown at the top of every readout: the page's version and config.js's. If they differ, or are older than
 // expected, the browser is still holding an old copy.
-const BUILD = 23, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
+const BUILD = 24, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
 const stat = { fps: 0, infer: 0, age: null, frames: 0, t0: performance.now(), delegate: '-', lens: LENS };
 const ema = (old, v, k = 0.1) => old ? old + (v - old) * k : v;
 function updateHud() {
