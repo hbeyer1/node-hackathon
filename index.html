@@ -293,6 +293,7 @@ const LOOKS = [
   { name: 'Orb', liquid: false },
   // Melt: every person is a soft white figure that keeps dripping downwards and hazing upwards, coloured by density
   { name: 'Melt', liquid: true, prog: 'melt', melt: true, scale: 1.5 },
+  { name: 'Melt original', liquid: true, prog: 'melt', melt: true, orig: true, scale: 1.5 },   // falls and wobbles
 ];
 let lookIdx = Math.max(0, LOOKS.findIndex(l => l.name.toLowerCase() === (new URLSearchParams(location.search).get('look') || '').toLowerCase()));
 const SOUND_MODES = ['Room', ...ZONES.map(z => z.name)];   // 'Room' = by where you stand; the others fix one
@@ -1218,7 +1219,7 @@ let simOK = false, simW = 0, simH = 0, simTex = [], simFbo = [], simCur = 0;
 // ---- Melt look: a mask of everyone drawn from the joints, a buffer that keeps falling, a colour ramp ----
 const MELT_SIM_FRAG = `#version 300 es
 precision highp float;
-uniform sampler2D uPrev, uMask; uniform vec2 uTexel; uniform float uTime, uDt;
+uniform sampler2D uPrev, uMask; uniform vec2 uTexel; uniform float uTime, uDt, uOrig;
 out vec4 o;
 float h1(float n){ return fract(sin(n * 127.1) * 43758.5453); }
 float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f);
@@ -1226,16 +1227,23 @@ float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f);
   return mix(mix(a,b,f.x), mix(c,d,f.x), f.y); }
 void main(){
   vec2 uv = gl_FragCoord.xy * uTexel;
-  float prev = texture(uPrev, uv).r;                          // no falling: the figure only leaves a short trace where it was
-  float decay = pow(0.92, uDt * 30.);
+  float prev, decay, gain;
+  if (uOrig > 0.5) {                                          // original: everything keeps falling, each column fading at its own speed
+    float fall = 0.088 * uDt;
+    prev = uv.y + fall < 1. ? texture(uPrev, uv + vec2(0., fall)).r : 0.;
+    float nz = smoothstep(0.15, 0.85, n2(vec2(uv.x / 0.017, uTime / 8.)));
+    decay = pow(mix(0.956, 0.990, nz), uDt * 30.); gain = 1.5;
+  } else {                                                    // no falling: the figure only leaves a short trace where it was
+    prev = texture(uPrev, uv).r; decay = pow(0.92, uDt * 30.); gain = 4.;
+  }
   float e = 0.004;                                            // mask blurred by about 0.8% of the width
   float src = (textureLod(uMask, uv, 2.).r * 2. + textureLod(uMask, uv + vec2(e, 0.), 2.).r + textureLod(uMask, uv - vec2(e, 0.), 2.).r
              + textureLod(uMask, uv + vec2(0., e), 2.).r + textureLod(uMask, uv - vec2(0., e), 2.).r) / 6.;
-  o = vec4(min(prev * decay + 4. * uDt * src, 4.), 0., 0., 1.);
+  o = vec4(min(prev * decay + gain * uDt * src, 4.), 0., 0., 1.);
 }`;
 const MELT_FRAG = `#version 300 es
 precision highp float;
-uniform sampler2D uBuf, uMask; uniform vec2 uRes; uniform float uTime;
+uniform sampler2D uBuf, uMask; uniform vec2 uRes; uniform float uTime, uOrig;
 out vec4 o;
 float h3(vec3 p){ return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
 float n3(vec3 p){ vec3 i = floor(p), f = fract(p); f = f*f*(3.-2.*f);
@@ -1257,7 +1265,8 @@ float dens(vec2 uv){
 }
 void main(){
   vec2 uv = gl_FragCoord.xy / uRes, q = uv * vec2(1., uRes.y / uRes.x);
-  float d = dens(uv);
+  vec2 wob = vec2(n3(vec3(q / 0.11, uTime * 0.12)), n3(vec3(q / 0.11 + 31.7, uTime * 0.12))) - 0.5;
+  float d = dens(uv + uOrig * wob * vec2(0.088, 0.029));
   d *= smoothstep(0.01, 0.09, uv.y);                                        // fades out into the floor
   float m = smoothstep(0.25, 0.75, n3(vec3(q / 0.17, uTime * 0.07 + 9.)));
   vec3 a = ramp(d, vec3(5,4,9), vec3(58,22,138), vec3(176,61,255), vec3(255,138,200), vec3(255,246,238));
@@ -1337,7 +1346,7 @@ function meltStep(look, now) {
   const dt = Math.min((now - (melt.last || now)) / 1000, 0.1); melt.last = now;
   const S = progs.meltSim;
   gl.useProgram(S.p); gl.viewport(0, 0, w, h);
-  gl.uniform2f(S.u('uTexel'), 1 / w, 1 / h); gl.uniform1f(S.u('uTime'), now / 1000); gl.uniform1f(S.u('uDt'), dt);
+  gl.uniform2f(S.u('uTexel'), 1 / w, 1 / h); gl.uniform1f(S.u('uTime'), now / 1000); gl.uniform1f(S.u('uDt'), dt); gl.uniform1f(S.u('uOrig'), look.orig ? 1 : 0);
   gl.uniform1i(S.u('uMask'), 1); gl.uniform1i(S.u('uPrev'), 0);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, melt.tex[melt.cur]);
   gl.bindFramebuffer(gl.FRAMEBUFFER, melt.fbo[1 - melt.cur]);
@@ -1510,7 +1519,7 @@ function frame(now) {
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, simOK ? simTex[simCur] : null);
       gl.uniform1i(P.u('uSim'), 0); gl.uniform2f(P.u('uSimTexel'), 1 / (simW || 1), 1 / (simH || 1));
       if (look.melt) { gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, melt.tex[melt.cur]); gl.activeTexture(gl.TEXTURE0);
-        gl.uniform1i(P.u('uBuf'), 2); gl.uniform1i(P.u('uMask'), 1); }
+        gl.uniform1i(P.u('uBuf'), 2); gl.uniform1i(P.u('uMask'), 1); gl.uniform1f(P.u('uOrig'), look.orig ? 1 : 0); }
       if (!look.prog) {
         gl.uniform4f(P.u('uLook'), look.hand, simOK ? look.wave : 0, look.bubble, look.fill);
         gl.uniform2f(P.u('uSonic'), look.orb || 0, look.refr || 0);
