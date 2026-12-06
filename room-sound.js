@@ -113,17 +113,21 @@ export class AcousticPiano {
     if (!this.buffers.size || velocity <= 0) return false;
     const key = [...this.buffers.keys()].reduce((best, candidate) =>
       Math.abs(candidate - midi) < Math.abs(best - midi) ? candidate : best);
-    const source = this.ctx.createBufferSource(), envelope = this.ctx.createGain();
+    const source = this.ctx.createBufferSource(), envelope = this.ctx.createGain(), filter = this.ctx.createBiquadFilter();
     source.buffer = this.buffers.get(key);
     source.playbackRate.value = 2 ** ((midi - key) / 12);
-    const duration = Math.min(6, source.buffer.duration / source.playbackRate.value);
+    const duration = Math.min(4.5, source.buffer.duration / source.playbackRate.value);
     const level = 0.55 * Math.min(1, velocity), end = t + duration;
+    // Match the original soft-piano preview's muted hammer and warm, low-pass body.
+    filter.type = 'lowpass'; filter.frequency.value = 1100 + velocity * 2100; filter.Q.value = 0.45;
     envelope.gain.setValueAtTime(0, t);
-    envelope.gain.linearRampToValueAtTime(level, t + 0.005);
-    envelope.gain.setValueAtTime(level, end - Math.min(0.5, duration / 4));
-    envelope.gain.exponentialRampToValueAtTime(0.0001, end);
-    source.connect(envelope); envelope.connect(destination);
-    source.onended = () => { source.disconnect(); envelope.disconnect(); };
+    envelope.gain.linearRampToValueAtTime(level, t + 0.012);
+    envelope.gain.setTargetAtTime(0, t + 0.02, 0.95);
+    const fade = Math.min(0.05, duration / 4), fadeLevel = level * Math.exp(-(duration - fade - 0.02) / 0.95);
+    envelope.gain.setValueAtTime(fadeLevel, end - fade);
+    envelope.gain.linearRampToValueAtTime(0, end);
+    source.connect(filter); filter.connect(envelope); envelope.connect(destination);
+    source.onended = () => { source.disconnect(); filter.disconnect(); envelope.disconnect(); };
     source.start(t); source.stop(end);
     return true;
   }

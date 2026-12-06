@@ -7,6 +7,7 @@ function fixture() {
   const ctx = {
     currentTime: 2,
     decodeAudioData: async data => ({ midi: new Uint8Array(data)[0], duration: 10 }),
+    createBiquadFilter: () => ({ frequency: { value: 0 }, Q: { value: 0 }, connect() {}, disconnect() {} }),
     createBufferSource() {
       const source = { playbackRate: { value: 1 }, connect() {},
         start(time) { this.startTime = time; }, stop(time) { this.stopTime = time; },
@@ -14,7 +15,7 @@ function fixture() {
       sources.push(source); return source;
     },
     createGain() {
-      const envelope = { gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} },
+      const envelope = { gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, setTargetAtTime() {} },
         connect() {}, disconnect() { this.disconnected = true; } };
       envelopes.push(envelope); return envelope;
     },

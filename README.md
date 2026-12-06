@@ -43,7 +43,8 @@ Protocol tests (Node 22+): `node --test tests/room-control.test.mjs`.
   stereo body above that. Only the higher layer spreads out; the chest-weight low end stays mono.
   This replaces the earlier nasal harmonic stack rather than simply making that stack louder.
 - **Piano** is the fourth instrument band, alongside Strings, Flute and Harp. Four recorded acoustic
-  piano keys follow the current harmony. Select it with Sound on the screen or
+  piano keys follow the current harmony, softened by the original preview's low-pass filter, gentle
+  attack and decay, then the room's existing echo and reverb. Select it with Sound on the screen or
   Instrument on the remote; there is no separate piano switch.
 - **Sound: Piano** fixes the right hand to piano chords; **Sound: Room** follows the left-hand bands.
   In the camera-free demo, drag up/down to change register and left/right to steer the harmony.
