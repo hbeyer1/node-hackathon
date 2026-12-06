@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RoomHost, RoomRemote, validPatch } from '../room-control.js';
+import { controlChannel, RoomHost, RoomRemote, validPatch } from '../room-control.js';
 import { SoftSubBass } from '../room-sound.js';
 
 const state = () => ({ looks: ['Sonic', 'Water'], sounds: ['Room', 'Piano'], look: 0, sound: 0,
@@ -75,4 +75,25 @@ test('bass volume glides and remains silent when disabled', () => {
   bass.setLevel(0.07); assert.deepEqual(changes.at(-1), [0.07, 10, 0.15]);
   bass.setEnabled(false); bass.setLevel(0.14); assert.equal(changes.at(-1)[0], 0);
   bass.setEnabled(true); assert.equal(changes.at(-1)[0], 0.14);
+});
+
+test('closing the network channel never publishes from disconnect callbacks', async t => {
+  const previousMQTT = globalThis.mqtt, previousLocal = globalThis.BroadcastChannel;
+  const clients = [];
+  globalThis.BroadcastChannel = undefined;
+  globalThis.mqtt = { connect() {
+    const handlers = {};
+    const client = { connected: true, disconnecting: false,
+      on(event, handler) { handlers[event] = handler; },
+      publish() { assert.fail('must not send during close'); },
+      end() { this.disconnecting = true; handlers.error?.(); handlers.close?.(); },
+    };
+    clients.push(client); return client;
+  } };
+  t.after(() => { globalThis.mqtt = previousMQTT; globalThis.BroadcastChannel = previousLocal; });
+  const wire = controlChannel('cleanup-test');
+  wire.onstatus = () => wire.send({ type: 'hello' });
+  await Promise.resolve();
+  assert.equal(clients.length, 2);
+  wire.close(); wire.send({ type: 'hello' });
 });

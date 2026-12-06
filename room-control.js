@@ -1,6 +1,6 @@
 import { CONFIG } from './config.js';
 
-const id = () => crypto.randomUUID();
+const id = () => crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
 const VERSION = 1;
 const MAX_AGE = 15000;
 let mqttReady;
@@ -25,11 +25,15 @@ export function controlChannel(room) {
   const channel = {
     onmessage: () => {}, onstatus: () => {},
     send(message) {
+      if (closed) return;
       const body = JSON.stringify({ ...message, v: VERSION });
       local?.postMessage(body);
-      for (const client of clients) if (client.connected) client.publish(topic, body, { qos: 1, retain: false });
+      for (const client of clients) if (client.connected && !client.disconnecting) client.publish(topic, body, { qos: 1, retain: false });
     },
-    close() { closed = true; local?.close(); clients.forEach(client => client.end(true)); },
+    close() {
+      closed = true; channel.onmessage = channel.onstatus = () => {};
+      local?.close(); clients.forEach(client => client.end(true));
+    },
   };
   const receive = body => {
     if (body.length > 16384) return;

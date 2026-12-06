@@ -9,6 +9,7 @@ the visual looks below. Links, relative to wherever the page is hosted:
 - Computer: `?role=view&room=node`
 - Everything on one device: `?role=solo`
 - No camera, a stand-in figure plays (touch takes over): `?role=demo`
+- Try the new piano chords without a camera: `?role=demo&sound=piano&stats=0`
 - Phone remote (no camera or audio): `remote.html?room=node`
 
 ## Phone remote
@@ -33,8 +34,7 @@ the remote fetches the screen's current settings rather than replaying an old sl
 Both devices need internet access to at least one of the same relays. A same-browser channel also
 supports trying the screen and remote in two tabs. No new server or build step is required.
 
-Protocol tests: `node --experimental-default-type=module --test tests/room-control.test.mjs`.
-- Try the new piano chords without a camera: `?role=demo&sound=piano&stats=0`
+Protocol tests (Node 22+): `node --test tests/room-control.test.mjs`.
 
 ## Soft bass and piano chords
 
