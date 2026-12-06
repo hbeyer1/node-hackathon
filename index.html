@@ -9,6 +9,10 @@
     font-family: -apple-system, system-ui, sans-serif; touch-action: none; user-select: none; -webkit-user-select: none; }
   canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
   video { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+  /* a phone in the room shows its own camera with the detected skeleton, so it can be aimed */
+  body.cam { background: #000; }
+  body.cam video { position: fixed; inset: 0; width: 100%; height: 100%; opacity: 1; object-fit: contain; }
+  body.cam #gl, body.cam #soundBtn { display: none; }
   #hud { position: fixed; top: max(8px, env(safe-area-inset-top)); left: 10px; font: 10.5px/1.45 ui-monospace, Menlo, monospace;
     background: rgba(255,255,255,.6); color: #334; padding: 6px 9px; border-radius: 8px; white-space: pre; pointer-events: none; }
   #bar { position: fixed; bottom: max(12px, env(safe-area-inset-bottom)); left: 0; right: 0; display: flex; gap: 8px; justify-content: center; }
@@ -18,11 +22,19 @@
     gap: 16px; text-align: center; padding: 24px; z-index: 5; color: #fff;
     background: radial-gradient(circle at 50% 50%, #7f9bff 0, #3060ff 28%, #fff 62%); }
   #start h1 { margin: 0; font-size: 26px; }
-  #start p { margin: 0; max-width: 270px; line-height: 1.45; font-size: 14px; }
+  #start p { margin: 0; max-width: 300px; line-height: 1.45; font-size: 14px; }
   #roles { display: flex; flex-direction: column; gap: 10px; }
   .go { font-size: 15px; padding: 12px 26px; color: #fff; background: rgba(255,255,255,.22); border: 1px solid rgba(255,255,255,.5); }
   #room { font-size: 12px; opacity: .85; }
   #msg { min-height: 1.4em; font-size: 13px; }
+  #hint { position: fixed; top: max(8px, env(safe-area-inset-top)); right: 10px; font-size: 12px; color: #334;
+    background: rgba(255,255,255,.7); padding: 6px 10px; border-radius: 8px; pointer-events: none; }
+  canvas { touch-action: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+  body.dark { background: #000; }
+  body.dark #hud, body.dark #hint { background: rgba(0,0,0,.45); color: #b9c6dc; }
+  body.dark #bar button { color: #dfe6f2; background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.2); }
+  body.cam #lookBtn, body.cam #debugBtn { display: none; }
+  #bar { flex-wrap: wrap; padding: 0 8px; }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -31,17 +43,19 @@
 <canvas id="gl"></canvas>
 <canvas id="ui"></canvas>
 <div id="hud">–</div>
+<div id="hint" class="hidden">Sound is blocked by the browser – press any key or click once</div>
 <div id="bar">
-  <button id="soundBtn">Sound: Space</button>
-  <button id="scaleBtn">Scale: Pentatonic</button>
+  <button id="soundBtn">Sound: Room</button>
+  <button id="lookBtn">Look: Sonic</button>
   <button id="statsBtn">Stats: on</button>
+  <button id="debugBtn">Debug: off</button>
 </div>
 <div id="start">
   <h1>Hand Music</h1>
-  <p><b>Pinch</b> to play. <b>Height</b> picks the note, <b>opening your fingers</b> brightens it,
-     <b>moving closer</b> makes it drier, <b>tilting</b> adds shimmer. Two hands, two voices.</p>
+  <p><b>Right hand</b> plays: height = note, out to the side = darker chords. <b>Left hand</b> height picks the
+     instrument. <b>Hands together</b> records a loop, a <b>kick</b> is a drum, a <b>crouch</b> is a drop.</p>
   <div id="roles">
-    <button class="go" data-role="cam">Phone: camera + gestures</button>
+    <button class="go" data-role="cam">Phone: camera</button>
     <button class="go" data-role="view">Screen: visuals + sound</button>
     <button class="go" data-role="solo">Everything on this device</button>
   </div>
@@ -50,60 +64,225 @@
 </div>
 
 <script type="module">
-const MP_VER = '0.10.14';
-const MP_URL = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VER}`;
-const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
-
+import { CONFIG as CFG } from './config.js';   // every mapping and threshold lives there
 const $ = id => document.getElementById(id);
 const video = $('video'), glc = $('gl'), ui = $('ui'), g = ui.getContext('2d'), hud = $('hud');
-// role: 'solo' (camera, visuals and sound on one device), 'cam' (phone: tracks hands, sends them),
-// 'view' (screen: receives hands, draws and plays). cam and view pair up through a shared room code.
+// role: 'cam' (a phone in the room: tracks the body, sends it), 'view' (the computer: receives every phone,
+// draws and plays), 'solo' (camera, visuals and sound on one device). They pair up through a shared room code.
 const Q = new URLSearchParams(location.search);
-let role = ['solo', 'cam', 'view'].includes(Q.get('role')) ? Q.get('role') : null;
-const ROOM = (Q.get('room') || 'node').toLowerCase().replace(/[^a-z0-9-]/g, '') || 'node';
-const HUB_ID = `handmusic-${ROOM}-cam`;
-const linkFor = r => `${location.origin}${location.pathname}?role=${r}&room=${ROOM}`;
+const clean = s => (s || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
+// 'demo' needs no camera or network: a stand-in figure plays by itself until you touch the screen.
+const wantRole = window.FORCE_ROLE || Q.get('role');
+let role = ['solo', 'cam', 'view', 'demo'].includes(wantRole) ? wantRole : null;
+const ROOM = clean(Q.get('room')) || 'node';
+let CAM = clean(Q.get('cam')) || 'front';                                                   // this phone's name
+const CAM_NAMES = (Q.get('cams') || 'front').split(',').map(clean).filter(Boolean);  // the phones a screen listens to
+const hubId = name => `handmusic-${ROOM}-${name}`;
+const linkFor = (r, extra = '') => `${location.origin}${location.pathname}?role=${r}&room=${ROOM}${extra}`;
+const num = (k, d) => { const v = parseFloat(Q.get(k)); return Number.isFinite(v) ? v : d; };
 const clamp01 = v => Math.max(0, Math.min(1, v));
 const lerp = (a, b, k) => a + (b - a) * k;
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 
-// ---------- music config ----------
-const SOUNDS = [
-  { name: 'Space', t1: 'sawtooth', t2: 'sawtooth', octave: 0, attack: 0.05, release: 0.5, glide: 0.04 },
-  { name: 'Glass', t1: 'sine', t2: 'triangle', octave: 0, attack: 0.004, release: 0.3, glide: 0.005 },
-  { name: 'Deep', t1: 'triangle', t2: 'sawtooth', octave: -12, attack: 0.09, release: 0.8, glide: 0.06 },
-];
-const SCALES = [
-  { name: 'Pentatonic', steps: [0, 2, 4, 7, 9] },
-  { name: 'Major', steps: [0, 2, 4, 5, 7, 9, 11] },
-  { name: 'Minor', steps: [0, 2, 3, 5, 7, 8, 10] },
-  { name: 'Chromatic', steps: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
-];
+// ---------- body tracking model ----------
+// MoveNet MultiPose Lightning (TensorFlow.js) runs on the phone. It looks at the whole picture at DET pixels
+// on the long side, so it still finds people far away: on photos of this room, shrunk to look further off, it
+// found a person about 60 px tall, half the size single-person MoveNet Thunder needed. (MediaPipe's BlazePose
+// finds people through their face and missed them from behind.) &det=640 sees further, at more GPU cost.
+// The model files are served next to this page, in models/movenet-multipose (Apache-2.0).
+const MODEL_URL = new URL('models/movenet-multipose/model.json', location.href).href;
+const DET = Math.max(256, Math.round(num('det', 512) / 32) * 32);   // must be a multiple of 32
+const SEEN = 0.3;             // keypoint score above which a joint counts as seen
+// &lens=ultra uses the phone's ultra-wide back camera (iPhone 11 and later): it sees the whole 4 m width from
+// 1.5 m in front of the phone instead of 3 m, but people look half as big, so the far end is harder to see.
+const LENS = Q.get('lens') === 'ultra' ? 'ultra' : 'wide';
+// the camera's field of view across the long side of the image, degrees (iPhone: wide ≈ 67, ultra-wide ≈ 106)
+let FOV = num('fov', LENS === 'ultra' ? 106 : 67);
+// the GPU backend for the model: 'auto' times WebGPU against WebGL once on this phone and keeps the faster
+const BACKEND = ['webgl', 'webgpu'].includes(Q.get('backend')) ? Q.get('backend') : 'auto';
+
+// ---------- the room (metres) ----------
+// z runs from the front of the room (0) to the back (LEN); y across it from the left wall (0) to the right
+// wall (WID), as seen from the front. By default the phone stands in the middle of the front wall and looks
+// down the room; a second phone ("back", &cams=front,back) would stand in the middle of the back wall. Both
+// are aimed at the middle of the room. Change it on the screen's link: &len=8&wid=4&front=0,2 (z,y in metres).
+const LEN = num('len', 8), WID = num('wid', 4);
+const geomCache = {};
+function camGeom(name) {
+  if (geomCache[name]) return geomCache[name];
+  const p = (Q.get(name) || '').split(',').map(Number);
+  const [z, y] = p.length === 2 && p.every(Number.isFinite) ? p : name === 'back' ? [LEN, WID / 2] : [0, WID / 2];
+  const dz = LEN / 2 - z, dy = WID / 2 - y, n = Math.hypot(dz, dy) || 1;
+  return (geomCache[name] = { z, y, ax: dz / n, ay: dy / n });   // ax, ay: the direction the phone looks in
+}
+
+// ---------- music: chords, and the algorithm that picks the next one ----------
+const KEY = 50;                          // D; every chord below is relative to it
+const BAR_MS = 3000;                     // one chord per bar (4 beats at 80 BPM)
+const BEAT_MS = BAR_MS / 4;
+// Moving across the room changes the chord without waiting for the bar: when the chord is this far from the
+// color asked for, a new one comes on the next beat (but a chord always lasts at least 2 beats).
+const FAR = 0.3, MIN_BEATS = 2;
+const TOP = 0.12, BOTTOM = 0.88;         // playable vertical region when playing by touch (fraction of screen)
+
+// Chord vocabulary: D major plus a few borrowed chords.
+// root  = semitones above D; upper = the 4 notes above the bass, as intervals over the root
+// color = how far from home the chord feels: 0 calm … 1 dramatic. Where you stand (left/right) asks for a color.
+const CHORDS = {
+  I:      { name: 'Dmaj9',    root: 0,  upper: [4, 7, 11, 14],  color: 0.00 },
+  IV:     { name: 'Gmaj9',    root: 5,  upper: [4, 7, 11, 14],  color: 0.08 },
+  vi:     { name: 'Bm9',      root: 9,  upper: [3, 7, 10, 14],  color: 0.16 },
+  V:      { name: 'A9sus4',   root: 7,  upper: [5, 7, 10, 14],  color: 0.24 },
+  ii:     { name: 'Em9',      root: 2,  upper: [3, 7, 10, 14],  color: 0.31 },
+  iii:    { name: 'F♯m11',    root: 4,  upper: [3, 7, 10, 17],  color: 0.39 },
+  IVlyd:  { name: 'Gmaj7♯11', root: 5,  upper: [4, 11, 14, 18], color: 0.46 },
+  V7:     { name: 'A13',      root: 7,  upper: [4, 10, 14, 21], color: 0.53 },
+  'V/vi': { name: 'F♯7♭9',    root: 4,  upper: [4, 10, 13, 19], color: 0.61 },
+  bVII:   { name: 'Cmaj9',    root: 10, upper: [4, 7, 11, 14],  color: 0.69 },
+  iv:     { name: 'Gm9',      root: 5,  upper: [3, 7, 10, 14],  color: 0.77 },
+  bVI:    { name: 'B♭maj9',   root: 8,  upper: [4, 7, 11, 14],  color: 0.87 },
+  bIII:   { name: 'Fmaj9',    root: 3,  upper: [4, 7, 11, 14],  color: 0.96 },
+};
+// Which chord may follow which, and how naturally (bigger = more natural): the classic tendencies of
+// tonal music. ii goes to V, V goes home to I, dominants (A13, F♯7♭9) resolve, borrowed chords lead home.
+const NEXT = {
+  I:      { IV: 3, vi: 3, V: 2, ii: 2, iii: 1, IVlyd: 2, bVII: 2, iv: 1, bVI: 1.5, bIII: 1, 'V/vi': 1 },
+  IV:     { I: 3, V: 3, V7: 2, ii: 2, vi: 1, iv: 2, IVlyd: 1, bVII: 1 },
+  vi:     { IV: 3, ii: 3, V: 2, iii: 1, I: 1, IVlyd: 1.5, bVI: 1 },
+  ii:     { V: 4, V7: 3, IV: 1, iii: 1, bVII: 1, I: 1 },
+  V:      { I: 4, V7: 2, vi: 2, IV: 1, IVlyd: 1 },
+  IVlyd:  { I: 3, V: 2, vi: 1.5, ii: 1, iii: 1 },
+  iii:    { vi: 4, IV: 2, ii: 1, 'V/vi': 1.5, IVlyd: 1 },
+  V7:     { I: 5, vi: 3, bVI: 2 },
+  bVII:   { I: 4, IV: 2, bVI: 2, iv: 1.5, bIII: 1 },
+  iv:     { I: 5, bVII: 2, V7: 1, bVI: 1 },
+  'V/vi': { vi: 6, IV: 1 },
+  bVI:    { bVII: 4, I: 2, iv: 2, V7: 1, bIII: 1.5 },
+  bIII:   { bVI: 2, bVII: 2, iv: 2, IV: 1, I: 1 },
+};
+
+const pc = n => ((n % 12) + 12) % 12;
+const chordPcs = k => { const c = CHORDS[k], r = pc(KEY + c.root); return [r, ...c.upper.map(i => pc(r + i))]; };
+
+// Voice leading: the root goes in the bass; the 4 upper notes go between G3 and G5, placed so they move
+// as little as possible from the previous chord, without muddy clusters.
+function voiceChord(chord, prev) {
+  const root = pc(KEY + chord.root), bass = 38 + pc(root - 2);   // bass D2..C♯3
+  const options = chord.upper.map(i => {
+    const o = []; for (let m = 55; m <= 79; m++) if (pc(m) === pc(root + i)) o.push(m); return o;
+  });
+  let best = null;
+  const search = (i, acc) => {
+    if (i < options.length) { for (const m of options[i]) { acc.push(m); search(i + 1, acc); acc.pop(); } return; }
+    const v = [...acc].sort((a, b) => a - b), span = v[3] - v[0];
+    let cost = (span > 16 ? (span - 16) * 2 : 0) + (span < 7 ? 6 : 0) + (v[0] - bass < 7 ? 8 : 0);
+    for (let j = 1; j < 4; j++) if (v[j] - v[j - 1] <= 1) cost += 5;
+    const move = prev ? v.reduce((s, n, j) => s + Math.abs(n - prev.upper[j]), 0) : 0;
+    cost += move + Math.abs(v.reduce((a, b) => a + b) / 4 - 66) * 0.4;
+    if (!best || cost < best.cost) best = { bass, upper: v, move, cost };
+  };
+  search(0, []);
+  return best;
+}
+
+// The next chord: score every chord that may follow by (how natural the step is) × (how close it is to
+// the color asked for) × (how smoothly the voices move) × (not just played), then pick at random,
+// favouring high scores. So it always makes sense, but never repeats exactly.
+function nextChord(cur, recent, target, prevVoicing) {
+  const options = Object.entries(NEXT[cur]).map(([k, w]) => ({ k, w }));
+  if (recent[recent.length - 2] !== cur) options.push({ k: cur, w: 0.8 }); // sometimes let a chord ring for two bars
+  const scored = options.map(o => {
+    const c = CHORDS[o.k], v = voiceChord(c, prevVoicing);
+    const fit = Math.exp(-((c.color - target) ** 2) / (2 * 0.2 ** 2));
+    const fresh = o.k === cur ? 1 : Math.pow(0.45, recent.filter(k => k === o.k).length); // no ping-pong
+    return { k: o.k, v, s: (o.w * fit * Math.exp(-v.move / 14) * fresh + 1e-6) ** 2 };
+  });
+  let r = Math.random() * scored.reduce((a, o) => a + o.s, 0);
+  for (const o of scored) if ((r -= o.s) <= 0) return o;
+  return scored[scored.length - 1];
+}
+
 const NAMES = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'];
-const BASE_MIDI = 57;          // A3 at the bottom
-const OCTAVES = 2;
-const TOP = 0.12, BOTTOM = 0.88; // playable vertical region (fraction of screen)
-const PINCH_ON = 0.30, PINCH_OFF = 0.45; // thumb–index distance / palm size
-
-let soundIdx = 0, scaleIdx = 0, showStats = true;
-let notes = [];
-function buildNotes() {
-  notes = [];
-  for (let o = 0; o < OCTAVES; o++) for (const s of SCALES[scaleIdx].steps) notes.push(BASE_MIDI + 12 * o + s);
-  notes.push(BASE_MIDI + 12 * OCTAVES);
-}
-buildNotes();
 const midiHz = m => 440 * Math.pow(2, (m - 69) / 12);
-const noteName = m => NAMES[m % 12] + (Math.floor(m / 12) - 1);
-const noteHue = m => ((m % 12) * 30 + 220) % 360;
+const noteName = m => NAMES[pc(m)] + (Math.floor(m / 12) - 1);
+const noteHue = m => (pc(m) * 30 + 220) % 360;
 
-function noteIndexAt(yFrac, prev) {
-  const pos = (BOTTOM - yFrac) / (BOTTOM - TOP) * notes.length;
-  if (prev != null && Math.abs(pos - (prev + 0.5)) < 0.65) return prev; // hysteresis
-  return Math.max(0, Math.min(notes.length - 1, Math.floor(pos)));
+// The chord that is sounding; the computer that plays the sound decides it (conduct()).
+const harmony = { key: 'I', voicing: null, recent: ['I'], target: 0.1, bar: 0, shown: 0 };
+
+// Height (0 low … 1 high) → one of the current chord's notes inside the instrument's range. With "prev" it
+// stays on the current note until the hand is clearly past it, so it doesn't flicker on a border.
+function pickNote(h, inst, prev) {
+  const pcs = chordPcs(harmony.key), ns = [];
+  for (let m = inst.range[0]; m <= inst.range[1]; m++) if (pcs.includes(pc(m))) ns.push(m);
+  const pos = clamp01(h) * (ns.length - 1), j = ns.indexOf(prev);
+  if (j >= 0 && Math.abs(pos - j) < 0.75) return prev;
+  return ns[Math.round(pos)];
 }
+
+// ---------- instruments, placed along the room ----------
+// Sustained instruments swell while you move (like bowing); plucked ones strike every new note.
+const INST = {
+  violin:  { range: [62, 88], parts: [['sawtooth', 1, -5, .5], ['sawtooth', 1, 6, .5]], gain: .13,
+             cutoff: 3000, vib: 14, glide: .035 },
+  cello:   { range: [38, 64], parts: [['sawtooth', 1, -4, .5], ['sawtooth', 1, 5, .5]], gain: .2,
+             cutoff: 1500, vib: 11, glide: .045 },
+  flute:   { range: [67, 91], parts: [['sine', 1, 0, 1], ['sine', 2, 0, .2], ['triangle', 1, 0, .15]], gain: .2,
+             cutoff: 6000, vib: 8, glide: .03, breath: .35 },
+  harp:    { range: [55, 86], pluck: pluckHarp },
+  celesta: { range: [72, 96], pluck: pluckCelesta },
+};
+const lower = (inst, semis) => ({ ...inst, range: [inst.range[0] - semis, inst.range[1] - semis] });
+// From the front of the room to the back. Each zone gives the right arm one instrument and the left arm a
+// lower one. Walking from one zone into the next crossfades them over BLEND metres either side of the border.
+const ZONES = [
+  { name: 'Strings', Right: INST.violin, Left: INST.cello },
+  { name: 'Flute', Right: INST.flute, Left: lower(INST.flute, 12) },
+  { name: 'Harp', Right: INST.harp, Left: lower(INST.harp, 15) },
+  { name: 'Celesta', Right: INST.celesta, Left: lower(INST.celesta, 12) },
+];
+const BLEND = 0.5;
+const smoothstep = t => { t = clamp01(t); return t * t * (3 - 2 * t); };
+function zoneWeights(z) {
+  const n = ZONES.length;
+  return ZONES.map((_, i) => {
+    const lo = i === 0 ? 1 : smoothstep((z - (LEN * i / n - BLEND)) / (2 * BLEND));
+    const hi = i === n - 1 ? 1 : 1 - smoothstep((z - (LEN * (i + 1) / n - BLEND)) / (2 * BLEND));
+    return lo * hi;
+  });
+}
+// Visual looks. The first three share one "liquid" shader on black: a simulated water surface that the arms
+// disturb, lit with glassy reflections whose colours split at the edges. Orb is the earlier light look.
+//   hand: how strongly the body shape itself bulges   wave: water-wave gain   bubble: central lens
+//   fill: milky white body inside the figure            drops: ambient raindrops per second
+const LOOKS = [
+  // Sonic: clean rings keep travelling out from the middle, their height following the sound as it was when
+  // they left; they bend a white light seen through them. Moving arms send out their own rings, which cross
+  // and distort the main ones (rings, orb, refr).
+  { name: 'Sonic', liquid: true, hand: 0.5, wave: 0.35, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3 },
+  { name: 'Glass', liquid: true, hand: 1.0, wave: 1.0, bubble: 0, fill: 0.2, drops: 0.3 },
+  { name: 'Water', liquid: true, hand: 0.3, wave: 1.7, bubble: 0, fill: 0, drops: 2.2 },
+  { name: 'Pulse', liquid: true, hand: 1.0, wave: 1.2, bubble: 1, fill: 1, drops: 0 },
+  { name: 'Caustics', liquid: true, prog: 'caustic', drops: 1.2 },
+  { name: 'Orb', liquid: false },
+];
+let lookIdx = Math.max(0, LOOKS.findIndex(l => l.name.toLowerCase() === (new URLSearchParams(location.search).get('look') || '').toLowerCase()));
+const SOUND_MODES = ['Room', ...ZONES.map(z => z.name)];   // 'Room' = by where you stand; the others fix one
+let soundMode = 0, showStats = true;
+// The left hand's height picks the instrument: 4 bands, low to high. band.w glides to the chosen one.
+const band = { idx: 0, w: ZONES.map((_, i) => +(i === 0)) };
+function pickBand(h) {   // a border only counts once the hand is past it by the dead zone, so it can't flicker
+  const e = CFG.bands.edges, dz = CFG.bands.deadZone;
+  let i = band.idx;
+  while (i < e.length && h > e[i] + dz) i++;
+  while (i > 0 && h < e[i - 1] - dz) i--;
+  band.idx = i;
+}
+const mixWeights = () => soundMode ? ZONES.map((_, i) => +(i === soundMode - 1)) : band.w;
 
 // ---------- audio ----------
-let ctx, master, analyser, wave, delayIn, reverbIn;
+let ctx, master, analyser, wave, delayIn, reverbIn, padBus, padTone, noiseBuf, dropFilter, sfx, rumble;
 function initAudio() {
   const AC = window.AudioContext || window.webkitAudioContext;
   ctx = new AC({ latencyHint: 'interactive' });
@@ -111,7 +290,10 @@ function initAudio() {
   const comp = ctx.createDynamicsCompressor();
   analyser = ctx.createAnalyser(); analyser.fftSize = 512;
   wave = new Uint8Array(analyser.fftSize);
-  master.connect(comp); comp.connect(analyser); analyser.connect(ctx.destination);
+  // everything musical passes the drop filter (a crouch closes it); drums and the drop itself go around it
+  dropFilter = ctx.createBiquadFilter(); dropFilter.type = 'lowpass'; dropFilter.frequency.value = 18000; dropFilter.Q.value = 0.9;
+  sfx = ctx.createGain();
+  master.connect(dropFilter); dropFilter.connect(comp); sfx.connect(comp); comp.connect(analyser); analyser.connect(ctx.destination);
 
   // long synthetic reverb tail
   const conv = ctx.createConvolver(), n = Math.floor(ctx.sampleRate * 4);
@@ -129,71 +311,444 @@ function initAudio() {
   delay.delayTime.value = 0.42; fb.gain.value = 0.42; dOut.gain.value = 0.3;
   delayIn.connect(delay); delay.connect(fb); fb.connect(delay);
   delay.connect(dOut); dOut.connect(master); delay.connect(reverbIn);
+
+  // the string pad that carries the harmony, soft and mostly in the reverb
+  const padSend = ctx.createGain(); padTone = ctx.createBiquadFilter();
+  padTone.type = 'lowpass'; padTone.frequency.value = 1300; padTone.Q.value = 0.5;
+  padBus = ctx.createGain(); padBus.gain.value = 0.6; padSend.gain.value = 0.6;
+  padBus.connect(padTone); padTone.connect(master); padTone.connect(padSend); padSend.connect(reverbIn);
+
+  noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate); // breath noise for the flute
+  const nd = noiseBuf.getChannelData(0);
+  for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+
+  // the low rumble under a crouch: filtered noise plus a sub tone, silent until someone crouches
+  rumble = ctx.createGain(); rumble.gain.value = 0; rumble.connect(sfx);
+  const rn = ctx.createBufferSource(), rf = ctx.createBiquadFilter(), ro = ctx.createOscillator(), rg = ctx.createGain();
+  rn.buffer = noiseBuf; rn.loop = true; rf.type = 'lowpass'; rf.frequency.value = 110; ro.frequency.value = 46; rg.gain.value = 0.5;
+  rn.connect(rf); rf.connect(rumble); ro.connect(rg); rg.connect(rumble); rn.start(); ro.start();
 }
-class Voice {
-  constructor() {
-    const osc = () => ctx.createOscillator(), gain = v => { const n = ctx.createGain(); n.gain.value = v; return n; };
-    this.o1 = osc(); this.o2 = osc(); this.sub = osc(); this.shim = osc(); this.lfo = osc();
-    this.o2.detune.value = 9; this.sub.type = 'sine'; this.shim.type = 'sine'; this.lfo.frequency.value = 5.2;
-    this.subG = gain(0.45); this.shimG = gain(0); this.vib = gain(0);
-    this.filter = ctx.createBiquadFilter(); this.filter.type = 'lowpass'; this.filter.Q.value = 1.2;
-    this.amp = gain(0); this.send = gain(0.5);
-    this.pan = ctx.createStereoPanner ? ctx.createStereoPanner() : gain(1);
-    this.o1.connect(this.filter); this.o2.connect(this.filter);
-    this.sub.connect(this.subG); this.subG.connect(this.filter);
-    this.shim.connect(this.shimG); this.shimG.connect(this.amp);
-    this.lfo.connect(this.vib); this.vib.connect(this.o1.detune); this.vib.connect(this.o2.detune); this.vib.connect(this.shim.detune);
-    this.filter.connect(this.amp); this.amp.connect(this.pan);
-    this.pan.connect(master); this.pan.connect(this.send);
-    this.send.connect(delayIn); this.send.connect(reverbIn);
-    for (const o of [this.o1, this.o2, this.sub, this.shim, this.lfo]) o.start();
-    this.applySound();
+
+// ---------- drum kick and the crouch "drop" ----------
+function noiseHit(t, gain, decay, type, freq, dest) {
+  const n = ctx.createBufferSource(), f = ctx.createBiquadFilter(), gn = ctx.createGain();
+  n.buffer = noiseBuf; n.loop = true; f.type = type; f.frequency.value = freq;
+  gn.gain.setValueAtTime(gain, t); gn.gain.exponentialRampToValueAtTime(0.001, t + decay);
+  n.connect(f); f.connect(gn); gn.connect(dest); n.start(t, Math.random()); n.stop(t + decay + 0.05);
+  n.onended = () => gn.disconnect();
+}
+// a sine that falls from f0 to f1: short = kick drum, long = the hit of a drop
+function boom(t, f0, f1, fall, gain, decay, type = 'sine') {
+  const o = ctx.createOscillator(), gn = ctx.createGain();
+  o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + fall);
+  gn.gain.setValueAtTime(gain, t); gn.gain.exponentialRampToValueAtTime(0.001, t + decay);
+  o.connect(gn); gn.connect(sfx); o.start(t); o.stop(t + decay + 0.05); o.onended = () => gn.disconnect();
+  return gn;
+}
+function playKick(vel = 1) {
+  body.kickAt = performance.now();
+  if (!ctx) return;
+  const t = ctx.currentTime;
+  boom(t, 165, 42, 0.13, CFG.kick.gain * vel, 0.4);
+  noiseHit(t, 0.2 * vel, 0.03, 'highpass', 1500, sfx);   // the click of the beater
+}
+// going down: a falling sweep, the sound gets muffled and a rumble comes up (setCrouch keeps both in step)
+function crouchStart() {
+  body.crouched = true; body.crouchAt = performance.now();
+  if (!ctx) return;
+  boom(ctx.currentTime, 520, 48, 0.9, CFG.crouch.fallGain * 0.5, 1.1, 'sawtooth').connect(reverbIn);
+}
+// standing back up: the hit, and everything opens again
+function crouchEnd(hit = true) {
+  body.crouched = false; setCrouch(0);
+  if (!hit) return;
+  body.hitAt = performance.now();
+  ripple(W / 2, H / 2, 1.6);
+  if (!ctx) return;
+  const t = ctx.currentTime;
+  boom(t, 120, 32, 0.45, CFG.crouch.hitGain, 1.5);
+  noiseHit(t, 0.35 * CFG.crouch.hitGain, 1.3, 'highpass', 2500, sfx); noiseHit(t, 0.2 * CFG.crouch.hitGain, 1.3, 'highpass', 2500, reverbIn);
+}
+function setCrouch(depth) {   // 0 standing … 1 fully down
+  body.depth = depth;
+  if (!ctx) return;
+  const amt = body.crouched ? clamp01(depth / 0.6) : 0, t = ctx.currentTime;
+  dropFilter.frequency.setTargetAtTime(18000 * Math.pow(CFG.crouch.filterHz / 18000, amt), t, 0.08);
+  rumble.gain.setTargetAtTime(CFG.crouch.rumble * amt, t, 0.15);
+}
+
+// The pad: bass + 4 upper notes, each three detuned saws spread across the stereo field.
+// A new chord fades in while the old one fades out.
+let padNow = null;
+function playPad(v) {
+  const t = ctx.currentTime, gn = ctx.createGain(), lfo = ctx.createOscillator(), depth = ctx.createGain();
+  gn.gain.setValueAtTime(0, t); gn.gain.setTargetAtTime(1, t, 0.35); gn.connect(padBus);
+  lfo.frequency.value = 4.8; depth.gain.value = 5; lfo.connect(depth);
+  const srcs = [lfo];
+  [v.bass, ...v.upper].forEach((m, k) => [[-8, -0.5], [0, 0], [7, 0.5]].forEach(([cents, pan]) => {
+    const o = ctx.createOscillator(), a = ctx.createGain(), p = ctx.createStereoPanner ? ctx.createStereoPanner() : ctx.createGain();
+    o.type = 'sawtooth'; o.frequency.value = midiHz(m); o.detune.value = cents; depth.connect(o.detune);
+    a.gain.value = k === 0 ? 0.085 : 0.05; if (p.pan) p.pan.value = pan;
+    o.connect(a); a.connect(p); p.connect(gn); srcs.push(o);
+  }));
+  srcs.forEach(s => s.start(t));
+  if (padNow) {
+    const old = padNow;
+    old.gn.gain.setTargetAtTime(0, t, 0.6);
+    old.srcs.forEach(s => s.stop(t + 5));
+    old.srcs[0].onended = () => old.gn.disconnect();
   }
-  applySound() { const s = SOUNDS[soundIdx]; this.o1.type = s.t1; this.o2.type = s.t2; }
-  hz(hz, glide) {
-    const t = ctx.currentTime, set = (p, v) => glide ? p.setTargetAtTime(v, t, glide) : p.setValueAtTime(v, t);
-    set(this.o1.frequency, hz); set(this.o2.frequency, hz); set(this.sub.frequency, hz / 2); set(this.shim.frequency, hz * 2);
+  padNow = { gn, srcs };
+}
+
+// Plucked notes ring out on their own; vel 0..1 is how hard.
+function pluckHarp(f, dest, vel) {
+  const t = ctx.currentTime, gn = ctx.createGain(), filt = ctx.createBiquadFilter();
+  gn.gain.setValueAtTime(0, t); gn.gain.linearRampToValueAtTime(0.24 * vel, t + 0.004); gn.gain.setTargetAtTime(0, t + 0.004, 0.8);
+  filt.type = 'lowpass'; filt.Q.value = 0.8;
+  filt.frequency.setValueAtTime(Math.min(9000, f * (5 + 5 * vel)), t); filt.frequency.setTargetAtTime(f * 1.8, t, 0.3); // bright, then mellow
+  filt.connect(gn); gn.connect(dest);
+  [['triangle', 1], ['sawtooth', 0.35]].forEach(([type, amp], i) => {
+    const o = ctx.createOscillator(), a = ctx.createGain();
+    o.type = type; o.frequency.value = f; a.gain.value = amp;
+    o.connect(a); a.connect(filt); o.start(t); o.stop(t + 4);
+    if (i === 0) o.onended = () => gn.disconnect();
+  });
+}
+function pluckCelesta(f, dest, vel) {
+  const t = ctx.currentTime, gn = ctx.createGain();
+  gn.gain.setValueAtTime(0, t); gn.gain.linearRampToValueAtTime(0.18 * vel, t + 0.003); gn.gain.setTargetAtTime(0, t + 0.003, 0.6);
+  gn.connect(dest);
+  // FM bell: a modulator at 4× the pitch whose strength fades fast = bright strike, pure tail
+  const car = ctx.createOscillator(), mod = ctx.createOscillator(), idx = ctx.createGain();
+  car.frequency.value = f; mod.frequency.value = f * 4;
+  idx.gain.setValueAtTime(f * 2.5, t); idx.gain.setTargetAtTime(0, t, 0.15);
+  mod.connect(idx); idx.connect(car.frequency);
+  const oct = ctx.createOscillator(), octG = ctx.createGain();
+  oct.frequency.value = f * 2; octG.gain.value = 0.12;
+  car.connect(gn); oct.connect(octG); octG.connect(gn);
+  [car, mod, oct].forEach(o => { o.start(t); o.stop(t + 3.5); });
+  car.onended = () => gn.disconnect();
+}
+
+// One voice per arm. Every zone's instrument for this arm can sound at once, weighted by where you stand,
+// so walking through the room crossfades from one instrument to the next. Moving the arm is like bowing:
+// the more it moves, the louder and brighter; its height picks the note.
+class ArmVoice {
+  constructor(arm) {
+    this.arm = arm;                      // 'Right' or 'Left'
+    this.out = ctx.createStereoPanner ? ctx.createStereoPanner() : ctx.createGain();
+    this.send = ctx.createGain(); this.send.gain.value = 0.55;
+    this.out.connect(master); this.out.connect(this.send); this.send.connect(delayIn); this.send.connect(reverbIn);
+    this.lfo = ctx.createOscillator(); this.lfo.frequency.value = arm === 'Right' ? 5.3 : 4.9; this.lfo.start();
+    this.parts = ZONES.map(() => ({ note: null, held: null, quiet: 0 }));
+    this.weights = ZONES.map(() => 0);
   }
-  on(midi, level = 0.2) {
-    const s = SOUNDS[soundIdx], t = ctx.currentTime;
-    this.hz(midiHz(midi + s.octave), 0);
-    this.amp.gain.cancelScheduledValues(t); this.amp.gain.setTargetAtTime(level, t, s.attack);
-  }
-  move(midi) { const s = SOUNDS[soundIdx]; this.hz(midiHz(midi + s.octave), s.glide); }
-  off() {
+  // height 0..1, level 0..1 (how much the arm moves), weights per zone, pan -1..1
+  update(height, level, weights, pan) {
     const t = ctx.currentTime;
-    this.amp.gain.cancelScheduledValues(t); this.amp.gain.setTargetAtTime(0, t, SOUNDS[soundIdx].release / 3);
+    this.weights = weights;
+    if (this.out.pan) this.out.pan.setTargetAtTime(pan, t, 0.05);
+    ZONES.forEach((zone, i) => {
+      const inst = zone[this.arm], part = this.parts[i], amp = weights[i] * level;
+      const note = pickNote(height, inst, part.note), changed = note !== part.note;
+      part.note = note;
+      if (inst.pluck) { if (changed && amp > 0.08) inst.pluck(midiHz(note), this.out, Math.min(1, amp * 1.4)); return; }
+      if (amp > (part.held ? 0.002 : 0.01)) {                    // start above a whisper, keep going until silent
+        if (!part.held) part.held = this.start(inst, note); else if (changed) this.glide(part.held, inst, note);
+        part.quiet = 0;
+      } else if (part.held) {                                   // silent for a while: free the oscillators
+        if (!part.quiet) part.quiet = t; else if (t - part.quiet > 1.5) { this.stop(part.held); part.held = null; return; }
+      }
+      if (part.held) {
+        part.held.amp.gain.setTargetAtTime(inst.gain * amp, t, 0.03);
+        part.held.filter.frequency.setTargetAtTime(inst.cutoff * Math.pow(2, (level - 0.5) * 1.6), t, 0.05);
+      }
+    });
   }
-  // continuous controls, all 0..1 (pan is -1..1)
-  shape({ bright, space, shimmer, pan }) {
-    const t = ctx.currentTime, k = 0.04;
-    this.filter.frequency.setTargetAtTime(250 * Math.pow(2, bright * 5), t, k);
-    this.send.gain.setTargetAtTime(0.15 + space * 0.85, t, k);
-    this.shimG.gain.setTargetAtTime(shimmer * 0.5, t, k);
-    this.vib.gain.setTargetAtTime(shimmer * 22, t, k);
-    if (this.pan.pan) this.pan.pan.setTargetAtTime(Math.max(-1, Math.min(1, pan)), t, k);
+  // the note of the instrument that is loudest right now (for colours and labels)
+  mainNote() {
+    let best = 0; this.weights.forEach((w, i) => { if (w > this.weights[best]) best = i; });
+    return this.parts[best].note;
+  }
+  start(inst, note) {
+    const t = ctx.currentTime, f = midiHz(note), amp = ctx.createGain(), filter = ctx.createBiquadFilter(), depth = ctx.createGain();
+    amp.gain.value = 0; filter.type = 'lowpass'; filter.frequency.value = inst.cutoff; filter.Q.value = 0.7;
+    depth.gain.value = inst.vib; this.lfo.connect(depth);
+    amp.connect(filter); filter.connect(this.out);
+    const oscs = inst.parts.map(([type, mult, cents, a]) => {
+      const o = ctx.createOscillator(), og = ctx.createGain();
+      o.type = type; o.frequency.value = f * mult; o.detune.value = cents; og.gain.value = a;
+      depth.connect(o.detune); o.connect(og); og.connect(amp); o.start(t);
+      return { o, mult };
+    });
+    const srcs = oscs.map(x => x.o);
+    let band = null;
+    if (inst.breath) { // a little air noise (flute)
+      const n = ctx.createBufferSource(), ng = ctx.createGain(); band = ctx.createBiquadFilter();
+      n.buffer = noiseBuf; n.loop = true; band.type = 'bandpass'; band.frequency.value = f * 2; band.Q.value = 1.5;
+      ng.gain.value = inst.breath; n.connect(band); band.connect(ng); ng.connect(amp); n.start(t); srcs.push(n);
+    }
+    return { amp, filter, depth, oscs, srcs, band };
+  }
+  glide(h, inst, note) {
+    const t = ctx.currentTime, f = midiHz(note);
+    h.oscs.forEach(({ o, mult }) => o.frequency.setTargetAtTime(f * mult, t, inst.glide));
+    h.band?.frequency.setTargetAtTime(f * 2, t, inst.glide);
+  }
+  dispose() {   // a loop layer that has faded out
+    this.parts.forEach(p => { if (p.held) this.stop(p.held); p.held = null; });
+    setTimeout(() => { this.out.disconnect(); this.send.disconnect(); this.lfo.stop(); }, 1000);
+  }
+  stop(h) {
+    const t = ctx.currentTime;
+    h.amp.gain.setTargetAtTime(0, t, 0.05);
+    h.srcs.forEach(o => o.stop(t + 0.5));
+    h.srcs[0].onended = () => { h.filter.disconnect(); this.lfo.disconnect(h.depth); };
+  }
+}
+const voices = {};   // 'Right' / 'Left' → ArmVoice, on the device that plays the sound
+
+// ---------- loops ----------
+// Both hands together starts a recording of what the right arm plays (height, loudness, instrument) for
+// CFG.loop.beats beats. It then repeats on a voice of its own, following the chords as they change.
+// More than CFG.loop.maxLayers loops: the oldest fades out.
+const loops = { rec: null, layers: [], together: false, togetherAt: 0, fired: false, n: 0 };
+const loopMs = () => CFG.loop.beats * BEAT_MS;
+function startLoop(now = performance.now()) {
+  if (loops.rec || !ctx) return;
+  loops.rec = { t0: now, frames: [] };
+  ripple(W / 2, H / 2, 1.2);
+}
+function runLoops(now) {
+  const len = loopMs(), r = loops.rec;
+  if (r && now - r.t0 >= len) {
+    loops.rec = null;
+    if (r.frames.some(f => f.l > 0.05)) {                      // a silent take adds nothing
+      loops.layers.push({ frames: r.frames, t0: now, i: 0, voice: new ArmVoice('Right'), fadeAt: null, pan: [-0.5, 0.5, -0.2, 0.2][loops.n++ % 4] });
+      const live = loops.layers.filter(l => l.fadeAt == null);
+      if (live.length > CFG.loop.maxLayers) live[0].fadeAt = now;
+    }
+  }
+  loops.layers = loops.layers.filter(L => {
+    const gain = L.fadeAt == null ? 1 : 1 - (now - L.fadeAt) / (CFG.loop.fadeS * 1000);
+    if (gain <= 0) { L.voice.dispose(); return false; }
+    const pos = (now - L.t0) % len;
+    if (pos < L.frames[L.i].t) L.i = 0;                        // back at the start
+    while (L.i < L.frames.length - 1 && L.frames[L.i + 1].t <= pos) L.i++;
+    const f = L.frames[L.i];
+    L.voice.update(f.h, f.l * gain * CFG.loop.level, f.w, L.pan);
+    return true;
+  });
+}
+
+// ---------- body tracking: from each phone's skeleton to one person in the room ----------
+// A phone sends 13 body keypoints in its own camera image. The computer combines the phones: where the
+// person stands (from the direction each phone sees them in and how big they look), and what the arms
+// do (from the phone that sees the arms best).
+const KP = [0, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];   // MoveNet (COCO) keypoints we use, minus eyes and ears
+const NOSE = 0, L_SH = 1, R_SH = 2, L_EL = 3, R_EL = 4, L_WR = 5, R_WR = 6, L_HIP = 7, R_HIP = 8, L_KN = 9, R_KN = 10, L_AN = 11, R_AN = 12;
+const BODY_SEGS = [[L_SH, R_SH], [L_HIP, R_HIP], [L_SH, L_HIP], [R_SH, R_HIP], [L_SH, R_HIP], [R_SH, L_HIP],
+  [L_SH, L_EL], [L_EL, L_WR], [R_SH, R_EL], [R_EL, R_WR], [L_HIP, L_KN], [L_KN, L_AN], [R_HIP, R_KN], [R_KN, R_AN],
+  [NOSE, L_SH], [NOSE, R_SH], [NOSE, NOSE]];
+const FRESH_MS = 300;      // a phone's view counts for this long (longer for a slow phone: 2.5 of its frames)
+const freshFor = c => Math.max(FRESH_MS, 2500 / Math.max(c.fps || 30, 1));
+// arm speed (torso lengths per second) where sound starts / is full; tune in the room with &movemin= &movefull=
+const MOVE_MIN = num('movemin', CFG.move.min), MOVE_FULL = num('movefull', CFG.move.full);
+
+// One Euro filter (Casiez et al. 2012): removes jitter when still, follows quickly when moving.
+class OneEuro {
+  constructor(minCutoff, beta) { this.minCutoff = minCutoff; this.beta = beta; this.reset(); }
+  reset() { this.x = null; this.dx = 0; this.t = 0; }
+  filter(v, t) {
+    if (this.x == null) { this.x = v; this.t = t; return v; }
+    const dt = Math.max(1e-3, t - this.t), a = fc => 1 / (1 + 1 / (2 * Math.PI * fc * dt));
+    this.t = t;
+    this.dx += a(1) * ((v - this.x) / dt - this.dx);
+    this.x += a(this.minCutoff + this.beta * Math.abs(this.dx)) * (v - this.x);
+    return this.x;
   }
 }
 
-// one voice per hand + one for screen taps
-const mkHand = octave => ({ voice: null, down: false, idx: null, octave, seen: 0, vis: 0, x: 0, y: 0, pts: null,
-  size: 0.1, dims: { bright: 0.5, space: 0.5, shimmer: 0, pan: 0 } });
-const hands = { Right: mkHand(0), Left: mkHand(-12) };
-const HAND_KEYS = ['Right', 'Left'];
-let tapVoice;
-const tap = { down: false, idx: null };
+const cams = {};   // phone name → its latest view: { pose: { kp, vw, vh, fov }, seen, fps, inf, age }
+const person = { armsAt: 0, steer: 'room', present: false, z: LEN / 8, y: WID / 2, seenAt: 0, primary: null, fig: null,
+                 fz: new OneEuro(0.6, 0.4), fy: new OneEuro(0.6, 0.4) };
+const mkArm = () => ({ pitch: 0.4, level: 0, target: 0, motion: 0, side: 0.5, t: 0, px: null, py: null, pt: 0,
+                       fx: new OneEuro(1.2, 0.4), fy: new OneEuro(1.2, 0.4), fh: new OneEuro(1.5, 0.3) });
+const arms = { Right: mkArm(), Left: mkArm() };
+const tap = { down: false, lat: 0.5, x: 0, y: 0, t: 0 };
+const amb = { on: false, z: null, y: 0, speed: 0, walk: 0, rip: 0 };   // walking around with still arms
+const mkLeg = () => ({ joint: -1, px: 0, py: 0, pt: 0, speed: 0, fx: new OneEuro(2, 0.5), fy: new OneEuro(2, 0.5) });
+const legs = { Right: mkLeg(), Left: mkLeg() };
+const body = { kickAt: -1e9, hitAt: -1e9, crouchAt: 0, crouched: false, depth: 0, stand: 0, legSpeed: 0, fl: new OneEuro(1.5, 0.3) };
+let lastTrack = 0;
+window.music = { amb, loops, body, legs, harmony, person, arms, cams, voices, band, CFG, zoneWeights, CHORDS, chordPcs }; // for tests and the console
+
+// A phone's frame arrives (or the local camera's, in solo mode).
+// msg: { vw, vh, fov, l: [x, y, visibility] × 13 in 0..1 image coordinates, or null when nobody is seen }
+function onSkeleton(name, msg) {
+  const now = performance.now(), c = cams[name] ||= { name, seen: 0, pose: null };
+  Object.assign(c, { fps: msg.fps, inf: msg.inf, age: msg.age });
+  if (msg.l) {
+    const kp = [];
+    for (let i = 0; i < KP.length; i++) kp.push({ x: msg.l[i * 3] * msg.vw, y: msg.l[i * 3 + 1] * msg.vh, v: msg.l[i * 3 + 2] });
+    c.pose = { kp, vw: msg.vw, vh: msg.vh, fov: msg.fov || FOV }; c.seen = now;
+  } else c.pose = null;
+  track(now, name);
+}
+
+// What one phone says about where the person is: the direction (bearing, radians, + = to the phone's right)
+// and the apparent torso length (in units of the focal length, so ∝ 1 / distance).
+function camObs(c) {
+  const { kp: k, vw, vh, fov } = c.pose;
+  if (Math.min(k[L_SH].v, k[R_SH].v) < SEEN) return null;
+  const f = (Math.max(vw, vh) / 2) / Math.tan(fov * Math.PI / 360);
+  const sh = mid(k[L_SH], k[R_SH]), hip = mid(k[L_HIP], k[R_HIP]), hipsOk = Math.min(k[L_HIP].v, k[R_HIP].v) > SEEN;
+  const cx = hipsOk ? (sh.x + hip.x) / 2 : sh.x;
+  return { ...camGeom(c.name), beta: Math.atan((cx - vw / 2) / f), size: hipsOk ? dist(sh, hip) / f : null };
+}
+
+// Where on the floor is the person? Score every point of a grid: does each phone see it in the right
+// direction, and do the apparent sizes agree on one torso length (about 0.5 m)? Two phones facing each other
+// pin it down even for very tall or short people (only the ratio of the sizes matters); one phone alone
+// still works from direction + typical size.
+const SIG_BEARING = 0.05, SIG_SIZE = 0.15, TORSO = 0.5, SIG_TORSO = 0.25;
+function locateCost(z, y, obs) {
+  let cost = 0.01 * ((z - LEN / 2) ** 2 + (y - WID / 2) ** 2);   // a whisper of a pull to the middle, to break ties
+  const logT = [];
+  for (const o of obs) {
+    const dz = z - o.z, dy = y - o.y, fwd = dz * o.ax + dy * o.ay, right = dy * o.ax - dz * o.ay;
+    if (fwd < 0.3) { cost += 50; continue; }
+    cost += ((Math.atan2(right, fwd) - o.beta) / SIG_BEARING) ** 2;
+    if (o.size) logT.push(Math.log(o.size * Math.hypot(dz, dy)));
+  }
+  if (logT.length) {
+    const m = logT.reduce((a, b) => a + b) / logT.length;
+    for (const l of logT) cost += ((l - m) / SIG_SIZE) ** 2;
+    cost += ((m - Math.log(TORSO)) / SIG_TORSO) ** 2;
+  }
+  return cost;
+}
+function locate(obs) {
+  let best = { z: LEN / 2, y: WID / 2, c: Infinity };
+  const scan = (z0, z1, y0, y1, step) => {
+    for (let z = z0; z <= z1 + 1e-9; z += step) for (let y = y0; y <= y1 + 1e-9; y += step) {
+      const c = locateCost(z, y, obs); if (c < best.c) best = { z, y, c };
+    }
+  };
+  scan(0.1, LEN - 0.1, 0.1, WID - 0.1, 0.2);                      // coarse, every 20 cm
+  const { z, y } = best;
+  scan(Math.max(0, z - 0.2), Math.min(LEN, z + 0.2), Math.max(0, y - 0.2), Math.min(WID, y + 0.2), 0.04); // then 4 cm
+  return best;
+}
+
+function track(now, from) {
+  lastTrack = now;
+  const fresh = Object.values(cams).filter(c => c.pose && now - c.seen < freshFor(c));
+  const obs = fresh.map(camObs).filter(Boolean);
+  if (obs.length) {
+    const p = locate(obs), ts = now / 1000;
+    person.z = person.fz.filter(p.z, ts); person.y = person.fy.filter(p.y, ts);
+    person.present = true; person.seenAt = now;
+  } else if (person.present && now - person.seenAt > Math.max(FRESH_MS, ...Object.values(cams).map(freshFor))) {
+    person.present = false; person.fz.reset(); person.fy.reset();
+  }
+  // the phone that sees the arms best, a little sticky so it doesn't flip back and forth
+  let best = null, bestScore = -1;
+  for (const c of fresh) {
+    const k = c.pose.kp, s = (k[L_WR].v + k[R_WR].v + k[L_EL].v + k[R_EL].v) / 4 + (c.name === person.primary ? 0.15 : 0);
+    if (s > bestScore) { best = c; bestScore = s; }
+  }
+  if ((best?.name ?? null) !== person.primary) {
+    person.primary = best?.name ?? null;
+    for (const a of Object.values(arms)) { a.px = null; a.fx.reset(); a.fy.reset(); a.fh.reset(); }
+  }
+  if (!best) { arms.Left.target = 0; if (!tap.down) arms.Right.target = 0; if (body.crouched && !keyCrouch) crouchEnd(false); }
+  else if (from === best.name) readArms(best, now);
+  applyArm('Right', now); applyArm('Left', now);
+}
+
+// Arm height → note, arm speed → loudness. Both are measured against the body (in torso lengths from the
+// hips), so they don't change with distance to the phone, and walking around doesn't count as moving.
+function readArms(c, now) {
+  const k = c.pose.kp, sh = mid(k[L_SH], k[R_SH]), hip = mid(k[L_HIP], k[R_HIP]);
+  const torso = Math.max(dist(sh, hip), 1), ts = now / 1000, mirror = c.name === 'front' ? -1 : 1;
+  // the figure on screen: seen from the front it is mirrored, like a mirror
+  person.fig = k.map(p => ({ x: (p.x - hip.x) / torso * mirror, y: (p.y - hip.y) / torso, v: p.v }));
+  // both hands together (held a moment) starts a loop; while they are close the instrument stays as it is
+  const bothSeen = Math.min(k[L_WR].v, k[R_WR].v) >= SEEN, gap = bothSeen ? dist(k[L_WR], k[R_WR]) / torso : 9;
+  const tog = gap < CFG.loop.together;
+  if (tog && !loops.together) loops.togetherAt = now;
+  if (tog && !loops.fired && now - loops.togetherAt >= CFG.loop.holdMs) { loops.fired = true; startLoop(now); }
+  if (!tog) loops.fired = false;
+  loops.together = tog;
+  for (const [name, wi] of [['Right', R_WR], ['Left', L_WR]]) {
+    if (name === 'Right' && tap.down) continue;                 // touch is playing the right arm
+    const a = arms[name], w = k[wi];
+    if (w.v < SEEN) { a.target = a.motion = 0; a.px = null; continue; }
+    // ≈ -0.1 with the arm hanging, 1 at shoulder height, ≈ 2 straight up
+    a.pitch = clamp01(a.fh.filter(((hip.y - w.y) / torso + CFG.pitch.offset) / CFG.pitch.span, ts));
+    const x = a.fx.filter((w.x - hip.x) / torso, ts), y = a.fy.filter((w.y - hip.y) / torso, ts);
+    if (a.px != null) a.motion = clamp01((Math.hypot(x - a.px, y - a.py) / Math.max(0.005, ts - a.pt) - MOVE_MIN) / MOVE_FULL);
+    a.px = x; a.py = y; a.pt = ts;
+    if (a.motion > CFG.ambient.armActive) person.armsAt = now;
+    if (name === 'Right') {   // plays; how far the hand is out to the side steers the harmony
+      a.target = a.motion;
+      a.side = clamp01((Math.abs(x) - CFG.harmony.xMin) / (CFG.harmony.xMax - CFG.harmony.xMin));
+    } else {                  // controls: its height picks the instrument
+      a.target = CFG.bands.leftArmPlays ? a.motion : 0;
+      if (gap > CFG.loop.together * 1.6) pickBand(a.pitch);
+    }
+  }
+  readLegs(k, hip, torso, ts, now);
+}
+
+// Legs, measured against the hips like the arms. A fast foot = a kick on the drum. Knees that come up to the
+// hips (against how they are when standing, which is learned as you go) = a crouch.
+function readLegs(k, hip, torso, ts, now) {
+  if (Math.min(k[L_KN].v, k[R_KN].v) >= SEEN && !keyCrouch) {
+    const leg = body.fl.filter((mid(k[L_KN], k[R_KN]).y - hip.y) / torso, ts);
+    body.stand += (leg - body.stand) * (leg > body.stand ? 0.2 : 0.003);   // quick to learn standing, slow to forget
+    const depth = body.stand > 0.2 ? clamp01(1 - leg / body.stand) : 0;
+    if (!body.crouched && depth > CFG.crouch.down) crouchStart();
+    else if (body.crouched && depth < CFG.crouch.up) crouchEnd();
+    setCrouch(depth);
+  }
+  body.legSpeed = 0;
+  for (const [name, an, kn] of [['Right', R_AN, R_KN], ['Left', L_AN, L_KN]]) {
+    const l = legs[name], j = k[an].v >= SEEN ? an : k[kn].v >= SEEN ? kn : -1;   // the foot, or the knee if it is hidden
+    if (j < 0) { l.joint = -1; l.speed = 0; continue; }
+    if (j !== l.joint) { l.fx.reset(); l.fy.reset(); }
+    const x = l.fx.filter((k[j].x - hip.x) / torso, ts), y = l.fy.filter((k[j].y - hip.y) / torso, ts);
+    l.speed = j === l.joint ? Math.hypot(x - l.px, y - l.py) / Math.max(0.005, ts - l.pt) : 0;
+    Object.assign(l, { joint: j, px: x, py: y, pt: ts });
+    body.legSpeed = Math.max(body.legSpeed, l.speed);
+    if (l.speed > CFG.kick.speed && now - body.kickAt > CFG.kick.refractoryMs && body.depth < CFG.crouch.up / 2) {
+      playKick(clamp01(0.6 + 0.4 * (l.speed / CFG.kick.speed - 1)));
+      const q = figPx[j]; ripple(q.x, q.y, 1);
+    }
+  }
+}
+
+// Advance an arm's loudness (quick to start, slow to fade, like a bow) and drive its voice.
+function applyArm(name, now) {
+  const a = arms[name], dt = a.t ? Math.min(0.2, (now - a.t) / 1000) : 0, before = a.level;
+  a.t = now;
+  a.level += (a.target - a.level) * (1 - Math.exp(-dt / (a.target > a.level ? 0.06 : 0.7)));
+  if (before < 0.3 && a.level >= 0.3 && person.fig) { const q = figPx[name === 'Right' ? R_WR : L_WR]; ripple(q.x, q.y, 0.7); }
+  if (name === 'Right' && loops.rec) loops.rec.frames.push({ t: now - loops.rec.t0, h: a.pitch, l: a.level, w: mixWeights().slice() });
+  const lat = tap.down ? tap.lat : person.y / WID;
+  voices[name]?.update(a.pitch, a.level, mixWeights(), Math.max(-1, Math.min(1, (lat * 2 - 1) * 0.6 + (name === 'Right' ? 0.2 : -0.2))));
+}
 
 // ---------- WebGL orb ----------
-// 26 segments per hand: the 21 skeleton bones plus a few across the palm so it reads as a solid shape.
-const SEGS = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],
-              [13,17],[17,18],[18,19],[19,20],[0,17],[0,9],[0,13],[1,5],[2,5],[1,9]];
-const NSEG = SEGS.length;
+const NSEG = 26;   // capsule slots per figure in the shader (unused ones are parked far away)
 const gl = glc.getContext('webgl2', { antialias: false, alpha: false });
 const FRAG = `#version 300 es
 precision highp float;
 uniform vec2 uRes; uniform float uTime, uLevel;
 uniform vec4 uSeg[${NSEG * 2}];
-uniform vec3 uHand[2];          // palm size, visibility, protrusion
+uniform vec3 uHand[2];          // thickness, visibility, protrusion of each figure
 uniform vec3 uColA, uColB;
 uniform vec4 uRip[4];           // x, y, age, amplitude
 out vec4 o;
@@ -201,7 +756,7 @@ float sdSeg(vec2 p, vec2 a, vec2 b) {
   vec2 pa = p - a, ba = b - a;
   return length(pa - ba * clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0., 1.));
 }
-// soft height field of one hand: smooth union of fat capsules along the bones
+// soft height field of one figure: smooth union of fat capsules along the bones
 float handH(vec2 p, int k) {
   vec3 hd = uHand[k];
   if (hd.y < 0.01) return 0.;
@@ -221,7 +776,7 @@ void main() {
     float d = length(p - r.xy) - r.z * 0.55;
     hgt += sin(d * 38.) * exp(-r.z * 2.2) * smoothstep(0.22, 0., abs(d)) * r.w * 0.14;
   }
-  // fake 3D: light the height field as if the hand pushes the colour out towards the viewer
+  // fake 3D: light the height field as if the body pushes the colour out towards the viewer
   vec2 gr = vec2(dFdx(hgt), dFdy(hgt)) * m;
   vec3 n = normalize(vec3(-gr * 0.16, 1.));
   vec3 L = normalize(vec3(-0.5, 0.65, 0.6));
@@ -241,34 +796,216 @@ void main() {
   col = mix(col, col * 1.08 + 0.05, mask);          // raised areas catch a bit more light
   o = vec4(mix(vec3(1.), col, a), 1.);
 }`;
-let prog, U = {};
+// Water simulation step: r = height, g = velocity. Each pixel is pulled towards its neighbours' average,
+// which makes disturbances travel outwards as waves; uSrc adds new disturbances (fingers, notes, drops).
+const SIM_FRAG = `#version 300 es
+precision highp float;
+uniform sampler2D uPrev; uniform vec2 uTexel; uniform float uAspect, uDamp;
+uniform vec4 uSrc[16];          // x, y (0..1), radius, strength
+uniform vec3 uObs[14];          // x, y, radius: things standing in the water (fingertips, palms)
+out vec4 o;
+void main() {
+  vec2 uv = gl_FragCoord.xy * uTexel;
+  vec2 s = texture(uPrev, uv).rg;
+  float h = s.r, v = s.g;
+  float avg = (texture(uPrev, uv + vec2(uTexel.x, 0.)).r + texture(uPrev, uv - vec2(uTexel.x, 0.)).r +
+               texture(uPrev, uv + vec2(0., uTexel.y)).r + texture(uPrev, uv - vec2(0., uTexel.y)).r) * 0.25;
+  v += (avg - h) * 1.5;
+  float edge = min(min(uv.x, 1. - uv.x), min(uv.y, 1. - uv.y));
+  v *= uDamp * mix(0.9, 1., smoothstep(0., 0.06, edge));   // waves die out at the screen edge instead of bouncing back
+  h += v; h *= 0.998;
+  for (int i = 0; i < 14; i++) {  // the water is pinned flat under an obstacle, so waves bounce off and bend around it
+    vec3 ob = uObs[i];
+    if (ob.z > 0.) { float k = smoothstep(ob.z * 0.6, ob.z, length((uv - ob.xy) * vec2(uAspect, 1.))); h *= k; v *= k; }
+  }
+  for (int i = 0; i < 16; i++) {
+    vec4 q = uSrc[i];
+    if (q.w != 0.) { vec2 d = (uv - q.xy) * vec2(uAspect, 1.); h += q.w * exp(-dot(d, d) / (q.z * q.z)); }
+  }
+  o = vec4(clamp(h, -4., 4.), clamp(v, -4., 4.), 0., 1.);
+}`;
+const LIQUID_FRAG = `#version 300 es
+precision highp float;
+uniform vec2 uRes; uniform float uTime, uLevel;
+uniform vec4 uSeg[${NSEG * 2}];
+uniform vec3 uHand[2];
+uniform vec3 uColA, uColB;
+uniform sampler2D uSim; uniform vec2 uSimTexel;
+uniform vec4 uLook;             // hand, wave, bubble, fill
+uniform vec2 uSonic;            // central light amount, how far the waves bend what is seen through them
+uniform float uRings;           // amount of travelling rings
+uniform float uHist[32];        // recent loudness, newest first, 12 samples a second
+uniform vec3 uHP[2];            // each hand's pinch point and how strongly it radiates
+uniform vec4 uRip[4];           // one-off rings from notes: x, y, age, amplitude
+out vec4 o;
+float sdSeg(vec2 p, vec2 a, vec2 b) {
+  vec2 pa = p - a, ba = b - a;
+  return length(pa - ba * clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0., 1.));
+}
+float handH(vec2 p, int k) {
+  vec3 hd = uHand[k];
+  if (hd.y < 0.01) return 0.;
+  float acc = 0.;
+  for (int i = 0; i < ${NSEG}; i++) { vec4 s = uSeg[k * ${NSEG} + i]; acc += exp(-22. * sdSeg(p, s.xy, s.zw) / hd.x); }
+  float d = -log(max(acc, 1e-9)) / 22.;
+  return (1. - smoothstep(0.0, 0.25, d)) * hd.y;
+}
+// The "room" the liquid reflects: dark straight ahead, slow bands of light around, two soft key lights.
+// It is looked up with the surface slope, so only tilted parts of the surface light up.
+float env(vec2 q) {
+  float r = length(q), a = atan(q.y, q.x);
+  float bands = pow(0.5 + 0.5 * sin(a * 2. + uTime * 0.35 + r * 5.), 6.);
+  vec2 k1 = q - vec2(-0.35, 0.45), k2 = q - vec2(0.5, -0.3);
+  // gated by r so a flat surface reflects nothing and stays black
+  return smoothstep(0.02, 0.3, r) * (0.04 + 0.9 * bands + 1.6 * exp(-dot(k1, k1) * 7.) + 0.6 * exp(-dot(k2, k2) * 10.));
+}
+void main() {
+  float m = min(uRes.x, uRes.y);
+  vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / m, uv = gl_FragCoord.xy / uRes;
+  float h0 = handH(p, 0), h1 = handH(p, 1), hm = max(h0, h1);
+  // analytic part of the surface: the hands, plus an optional lens in the middle that breathes with the sound
+  float A = (h0 * uHand[0].z + h1 * uHand[1].z) * uLook.x;
+  float R = 0.15 + 0.12 * uLevel;
+  A += uLook.z * 0.9 * (1. - smoothstep(0., R, length(p)));
+  if (uRings > 0.) {
+    // main rings: a ring at distance r left the middle r / 0.45 seconds ago and carries that moment's loudness
+    float r = length(p);
+    float fi = min(r / 0.45 * 12., 30.);
+    float loud = mix(uHist[int(fi)], uHist[int(fi) + 1], fract(fi));
+    float W_ = (0.22 + loud) * exp(-r * 1.1) * smoothstep(0.0, 0.08, r) * sin(r * 30. - uTime * 6. + hm * 2.5);
+    // each hand radiates too; where the two sets of rings cross they reshape each other
+    for (int k = 0; k < 2; k++) {
+      float d = length(p - uHP[k].xy);
+      W_ += uHP[k].z * exp(-d * 3.2) * smoothstep(0.0, 0.05, d) * sin(d * 30. - uTime * 6.);
+    }
+    for (int i = 0; i < 4; i++) {
+      float d = length(p - uRip[i].xy) - uRip[i].z * 0.5;
+      W_ += sin(d * 30.) * exp(-uRip[i].z * 1.6) * smoothstep(0.25, 0., abs(d)) * uRip[i].w * 0.6;
+    }
+    A += W_ * uRings * 0.22;
+  }
+  vec2 gA = vec2(dFdx(A), dFdy(A)) * m;
+  // simulated waves
+  vec2 gS = vec2(texture(uSim, uv + vec2(uSimTexel.x, 0.)).r - texture(uSim, uv - vec2(uSimTexel.x, 0.)).r,
+                 texture(uSim, uv + vec2(0., uSimTexel.y)).r - texture(uSim, uv - vec2(0., uSimTexel.y)).r) * uLook.y;
+  vec2 g = gA * 0.06 + gS * 6.0;
+  float gl = length(g);
+  g *= 0.75 * tanh(gl / 0.75) / max(gl, 1e-5);   // steep slopes saturate instead of wrapping into busy rings
+  // each colour channel bends a little differently, which splits bright edges into rainbow fringes
+  vec2 q = p * 0.03;
+  vec3 col = vec3(env(g * 0.91 + q), env(g + q), env(g * 1.09 + q));
+  vec3 tint = mix(uColA, uColB, 0.5 + 0.5 * sin(p.x * 2.5 + p.y * 1.7 + uTime * 0.2));
+  col *= mix(vec3(0.92, 0.96, 1.), tint * 1.5, 0.25);
+  // milky body inside the hand, with the same colour split along its outline
+  vec2 gm = vec2(dFdx(hm), dFdy(hm)) * m;
+  float off = dot(gm, vec2(0.012, 0.006));
+  // looking through the waves shifts everything by the surface slope, a little differently per colour
+  vec3 kk = vec3(0.82, 1.0, 1.18) * uSonic.y;
+  vec3 body = smoothstep(0.55, 0.9, hm + vec3(off, 0., -off) + vec3(dot(gm, g * kk.r), dot(gm, g * kk.g), dot(gm, g * kk.b)));
+  col = mix(col, vec3(0.9, 0.94, 1.) * (0.7 + 0.5 * col), body * uLook.w * 0.85);
+  // the white light in the middle, seen through the waves
+  float Ro = 0.12 + 0.08 * uLevel;
+  vec3 orb = smoothstep(Ro, Ro * 0.65, vec3(length(p + g * kk.r), length(p + g * kk.g), length(p + g * kk.b)));
+  col = max(col, orb * 0.97 * uSonic.x);
+  // faint glow under the surface so it never goes completely dead
+  col += vec3(0.015, 0.03, 0.08) * hm * uLook.x;
+  col *= 1. - 0.35 * smoothstep(0.3, 1.1, length(p));
+  o = vec4(1. - exp(-col * 1.25), 1.);
+}`;
+// Sunlight bouncing off pool water onto a ceiling: a slowly drifting net of light whose bright threads sit
+// where a wave field crosses zero. The simulated ripples and the hands push that field around.
+const CAUSTIC_FRAG = `#version 300 es
+precision highp float;
+uniform vec2 uRes; uniform float uTime, uLevel;
+uniform vec4 uSeg[${NSEG * 2}];
+uniform vec3 uHand[2];
+uniform vec3 uColA, uColB;
+uniform sampler2D uSim;
+out vec4 o;
+float sdSeg(vec2 p, vec2 a, vec2 b) {
+  vec2 pa = p - a, ba = b - a;
+  return length(pa - ba * clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0., 1.));
+}
+float handH(vec2 p, int k) {
+  vec3 hd = uHand[k];
+  if (hd.y < 0.01) return 0.;
+  float acc = 0.;
+  for (int i = 0; i < ${NSEG}; i++) { vec4 s = uSeg[k * ${NSEG} + i]; acc += exp(-22. * sdSeg(p, s.xy, s.zw) / hd.x); }
+  float d = -log(max(acc, 1e-9)) / 22.;
+  return (1. - smoothstep(0.0, 0.45, d)) * hd.y;
+}
+float field(vec2 p, float t) {
+  vec2 q = p * 3.;
+  q += 0.55 * vec2(sin(q.y * 1.3 + t * 0.5), cos(q.x * 1.1 - t * 0.4));
+  return sin(q.x * 2.1 + t * 0.7) * sin(q.y * 1.7 - t * 0.6)
+       + 0.6 * sin(q.x * 3.7 - t * 0.9 + 1.3) * sin(q.y * 4.3 + t * 0.8)
+       + 0.35 * sin((q.x + q.y) * 6.1 + t * 1.3);
+}
+float threads(float v) { return exp(-abs(v) * 3.2); }
+void main() {
+  float m = min(uRes.x, uRes.y);
+  vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / m, uv = gl_FragCoord.xy / uRes;
+  float hm = max(handH(p, 0), handH(p, 1));
+  float push = texture(uSim, uv).r * 5. + hm * 1.6;
+  float t = uTime * (0.8 + uLevel * 0.6);
+  // the three colours focus at slightly different scales: white cores, warm and cool edges
+  vec3 c = vec3(threads(field(p * 1.012, t) + push), threads(field(p, t) + push), threads(field(p * 0.988, t) + push));
+  vec3 sun = mix(vec3(1., 0.86, 0.62), mix(uColA, uColB, 0.5 + 0.5 * sin(p.x * 2. + uTime * 0.15)) * 1.3, 0.22);
+  vec3 col = vec3(0.035, 0.024, 0.016) + sun * (pow(c, vec3(1.6)) * (0.75 + 0.9 * uLevel) + 0.10 * c);
+  col += sun * hm * 0.10;
+  col *= 1. - 0.4 * smoothstep(0.35, 1.1, length(p));
+  o = vec4(1. - exp(-col * 1.5), 1.);
+}`;
+const progs = {};
+let simOK = false, simW = 0, simH = 0, simTex = [], simFbo = [], simCur = 0;
 function initGL() {
   if (!gl) return;
   const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
     if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
-  prog = gl.createProgram();
-  gl.attachShader(prog, sh(gl.VERTEX_SHADER, `#version 300 es
-    in vec2 a; void main(){ gl_Position = vec4(a, 0., 1.); }`));
-  gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FRAG));
-  gl.linkProgram(prog);
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
-  gl.useProgram(prog);
+  const vert = sh(gl.VERTEX_SHADER, `#version 300 es
+    layout(location = 0) in vec2 a; void main(){ gl_Position = vec4(a, 0., 1.); }`);
+  const mk = frag => {
+    const p = gl.createProgram();
+    gl.attachShader(p, vert); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, frag)); gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    const cache = {};
+    return { p, u: n => cache[n] ??= gl.getUniformLocation(p, n) };
+  };
+  progs.orb = mk(FRAG); progs.liquid = mk(LIQUID_FRAG); progs.sim = mk(SIM_FRAG); progs.caustic = mk(CAUSTIC_FRAG);
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-  const loc = gl.getAttribLocation(prog, 'a');
-  gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-  for (const n of ['uRes', 'uTime', 'uLevel', 'uSeg', 'uHand', 'uColA', 'uColB', 'uRip']) U[n] = gl.getUniformLocation(prog, n);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  simOK = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+}
+// (re)create the two wave textures the simulation ping-pongs between
+function initSim() {
+  if (!gl || !simOK) return;
+  const short = 256, a = W / H;
+  simW = Math.round(a >= 1 ? short * a : short); simH = Math.round(a >= 1 ? short : short / a);
+  for (const t of simTex) gl.deleteTexture(t); for (const f of simFbo) gl.deleteFramebuffer(f);
+  simTex = []; simFbo = [];
+  for (let i = 0; i < 2; i++) {
+    const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, simW, simH, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
+                          [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) simOK = false;
+    gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    simTex.push(t); simFbo.push(f);
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 }
 
 let W = 0, H = 0, DPR = 1, GLS = 1;
 function resize() {
   DPR = Math.min(window.devicePixelRatio || 1, 2);
-  // the orb is soft, so it doesn't need full resolution; the phone keeps its GPU for hand tracking
-  GLS = role === 'cam' ? 0.6 : Math.min(DPR, 1.5);
+  GLS = Math.min(DPR, 1.5);   // the orb is soft, so it doesn't need full resolution
   W = innerWidth; H = innerHeight;
   ui.width = W * DPR; ui.height = H * DPR; g.setTransform(DPR, 0, 0, DPR, 0, 0);
   glc.width = Math.round(W * GLS); glc.height = Math.round(H * GLS);
-  gl?.viewport(0, 0, glc.width, glc.height);
+  initSim();
 }
 addEventListener('resize', resize);
 
@@ -279,15 +1016,25 @@ function hsl(h, s, l) { // -> [r,g,b] 0..1
 const colA = [0.19, 0.38, 1], colB = [0.5, 0.3, 1];
 const segBuf = new Float32Array(NSEG * 2 * 4), handBuf = new Float32Array(6), ripBuf = new Float32Array(16);
 const ripples = []; // {x, y, t0, amp} in shader coords
-let level = 0;
+const figPx = KP.map(() => ({ x: 0, y: 0, v: 0 }));   // the figure's joints on screen, smoothed
+let level = 0, bodyVis = 0;
 const toGL = (x, y) => { const m = Math.min(W, H); return [(x - W / 2) / m, -(y - H / 2) / m]; };
+// disturbances waiting to be added to the water: [x, y (0..1, y up), radius, strength]
+const srcBuf = new Float32Array(64), zeroSrc = new Float32Array(64), obsBuf = new Float32Array(42);
+const hist = new Float32Array(32), hpBuf = new Float32Array(6), wristPrev = [null, null];
+let pending = [], histAcc = 0, histLast = 0;
+function splash(x, y, radius, strength) { if (pending.length < 16) pending.push([x / W, 1 - y / H, radius, strength]); }
 function ripple(x, y, amp = 1) {
+  splash(x, y, 0.035, (LOOKS[lookIdx].rings ? 0.4 : 0.9) * amp);
+  if (LOOKS[lookIdx].bubble) splash(W / 2, H / 2, 0.07, 0.8 * amp); // Pulse: every note also rings out from the middle
   const [gx, gy] = toGL(x, y);
   ripples.push({ x: gx, y: gy, t0: performance.now(), amp });
   if (ripples.length > 4) ripples.shift();
 }
 
 function frame(now) {
+  requestAnimationFrame(frame);
+  if (role === 'cam') { drawUI(); return; }   // the phone saves its GPU for tracking
   const t = now / 1000, m = Math.min(W, H);
   // audio level -> orb size
   if (analyser) {
@@ -295,244 +1042,388 @@ function frame(now) {
     let s = 0; for (let i = 0; i < wave.length; i++) { const v = (wave[i] - 128) / 128; s += v * v; }
     level = lerp(level, clamp01(Math.sqrt(s / wave.length) * 4), 0.2);
   }
-  // colours: each hand tints one of the two orb colours with its current note; idle colours drift slowly
-  const tgt = [hsl((225 + t * 4) % 360, 0.95, 0.56), hsl((285 + t * 4) % 360, 0.9, 0.6)];
-  HAND_KEYS.forEach((k, i) => { const st = hands[k]; if (st.down) tgt[i] = hsl(noteHue(notes[st.idx]), 0.95, 0.56); });
-  if (tap.down) tgt[0] = hsl(noteHue(notes[tap.idx]), 0.95, 0.56);
+  // colours: the harmony sets the mood (blue at home, through violet to deep red far away);
+  // each moving arm tints one of the two orb colours with its note
+  harmony.shown = lerp(harmony.shown, CHORDS[harmony.key].color, 0.02);
+  const hue = 225 + harmony.shown * 130 + 10 * Math.sin(t * 0.2);
+  const tgt = [hsl(hue % 360, 0.95, 0.56), hsl((hue + 60) % 360, 0.9, 0.6)];
+  ['Right', 'Left'].forEach((k, i) => { const n = voices[k]?.mainNote(); if (arms[k].level > 0.15 && n != null) tgt[i] = hsl(noteHue(n), 0.95, 0.56); });
   for (let i = 0; i < 3; i++) { colA[i] = lerp(colA[i], tgt[0][i], 0.08); colB[i] = lerp(colB[i], tgt[1][i], 0.08); }
 
-  HAND_KEYS.forEach((k, hi) => {
-    const st = hands[k];
-    st.vis = lerp(st.vis, now - st.seen < 250 ? 1 : 0, 0.15);
-    if (st.pts) SEGS.forEach(([a, b], i) => {
-      const o = (hi * NSEG + i) * 4, pa = toGL(st.pts[a].x, st.pts[a].y), pb = toGL(st.pts[b].x, st.pts[b].y);
-      segBuf[o] = pa[0]; segBuf[o + 1] = pa[1]; segBuf[o + 2] = pb[0]; segBuf[o + 3] = pb[1];
-    });
-    handBuf[hi * 3] = Math.max(st.size / m, 0.02);
-    handBuf[hi * 3 + 1] = st.pts ? st.vis : 0;
-    handBuf[hi * 3 + 2] = 0.55 + (1 - st.dims.space) * 0.9 + (st.down ? 0.35 : 0); // closer / pinching = pushes out further
-  });
+  // the person's body pushes out of the orb, a little to the side they stand on
+  bodyVis = lerp(bodyVis, person.present && person.fig ? 1 : 0, 0.1);
+  const S = 0.15 * m;
+  if (person.fig) {
+    const cx = W * (0.5 + 0.2 * (person.y / WID * 2 - 1)), cy = H * 0.56;
+    person.fig.forEach((p, i) => { const q = figPx[i]; q.x = lerp(q.x, cx + p.x * S, 0.5); q.y = lerp(q.y, cy + p.y * S, 0.5); q.v = p.v; });
+  }
+  for (let i = 0; i < NSEG; i++) {
+    const sg = BODY_SEGS[i], o = i * 4;
+    if (!sg || Math.min(figPx[sg[0]].v, figPx[sg[1]].v) < SEEN) { segBuf.set([9, 9, 9, 9], o); continue; }
+    const pa = toGL(figPx[sg[0]].x, figPx[sg[0]].y), pb = toGL(figPx[sg[1]].x, figPx[sg[1]].y);
+    segBuf.set([pa[0], pa[1], pb[0], pb[1]], o);
+  }
+  segBuf.fill(9, NSEG * 4);   // the second figure slot stays empty
+  handBuf.set([1.3 * S / m, bodyVis, 0.6 + 0.8 * Math.max(arms.Right.level, arms.Left.level), 0.02, 0, 0]);
   ripBuf.fill(0);
   ripples.forEach((r, i) => ripBuf.set([r.x, r.y, (now - r.t0) / 1000, r.amp], i * 4));
 
-  if (prog) {
-    gl.uniform2f(U.uRes, glc.width, glc.height); gl.uniform1f(U.uTime, t); gl.uniform1f(U.uLevel, level);
-    gl.uniform4fv(U.uSeg, segBuf); gl.uniform3fv(U.uHand, handBuf); gl.uniform4fv(U.uRip, ripBuf);
-    gl.uniform3fv(U.uColA, colA); gl.uniform3fv(U.uColB, colB);
+  const look = LOOKS[lookIdx];
+  if (look.liquid) handBuf[0] = 0.8 * S / m;   // slimmer limbs read better as glass
+  // loudness history for the rings, sampled 12 times a second
+  for (histAcc += Math.min(now - histLast, 500), histLast = now; histAcc >= 1000 / 12; histAcc -= 1000 / 12) {
+    hist.copyWithin(1, 0); hist[0] = level;
+  }
+  // the wrists stir the water as they move, and radiate rings of their own: the more an arm moves, the stronger
+  [['Right', R_WR], ['Left', L_WR]].forEach(([k, wi], hi) => {
+    const q = figPx[wi], on = bodyVis > 0.5 && q.v >= SEEN, pv = wristPrev[hi];
+    if (on && pv) { const sp = Math.hypot(q.x - pv.x, q.y - pv.y) / m; if (sp > 0.002) splash(q.x, q.y, 0.022, Math.min(sp * 5, 0.35) * (look.rings ? 0.4 : 1)); }
+    wristPrev[hi] = on ? { x: q.x, y: q.y } : null;
+    const [gx, gy] = toGL(q.x, q.y);
+    hpBuf.set([gx, gy, on ? bodyVis * (0.12 + 0.88 * arms[k].level) : 0], hi * 3);
+  });
+  if (tap.down) {   // playing by touch: the finger is the right hand
+    splash(tap.x, tap.y, 0.02, 0.2);
+    const [gx, gy] = toGL(tap.x, tap.y); hpBuf.set([gx, gy, 0.3 + 0.7 * arms.Right.level], 0);
+  }
+  if (look.liquid && look.drops && Math.random() < look.drops / 60)   // ambient rain keeps the surface alive
+    splash(Math.random() * W, Math.random() * H, 0.02 + Math.random() * 0.02, 0.25 + Math.random() * 0.35);
+  if (progs.orb) {
+    if (look.liquid && simOK) { // advance the water two steps per frame; new disturbances go into the first
+      gl.useProgram(progs.sim.p); gl.viewport(0, 0, simW, simH);
+      gl.uniform2f(progs.sim.u('uTexel'), 1 / simW, 1 / simH); gl.uniform1f(progs.sim.u('uAspect'), simW / simH);
+      gl.uniform1i(progs.sim.u('uPrev'), 0); gl.activeTexture(gl.TEXTURE0);
+      gl.uniform3fv(progs.sim.u('uObs[0]'), obsBuf); gl.uniform1f(progs.sim.u('uDamp'), look.damp || 0.993);
+      srcBuf.fill(0); pending.forEach((q, i) => srcBuf.set(q, i * 4));
+      for (let step = 0; step < 2; step++) {
+        gl.uniform4fv(progs.sim.u('uSrc[0]'), step ? zeroSrc : srcBuf);
+        gl.bindTexture(gl.TEXTURE_2D, simTex[simCur]);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, simFbo[1 - simCur]);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        simCur = 1 - simCur;
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+    pending = [];
+    const P = look.liquid ? progs[look.prog || 'liquid'] : progs.orb;
+    gl.useProgram(P.p); gl.viewport(0, 0, glc.width, glc.height);
+    gl.uniform2f(P.u('uRes'), glc.width, glc.height); gl.uniform1f(P.u('uTime'), t); gl.uniform1f(P.u('uLevel'), level);
+    gl.uniform4fv(P.u('uSeg[0]'), segBuf); gl.uniform3fv(P.u('uHand[0]'), handBuf);
+    gl.uniform3fv(P.u('uColA'), colA); gl.uniform3fv(P.u('uColB'), colB);
+    if (look.liquid) {
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, simOK ? simTex[simCur] : null);
+      gl.uniform1i(P.u('uSim'), 0); gl.uniform2f(P.u('uSimTexel'), 1 / (simW || 1), 1 / (simH || 1));
+      if (!look.prog) {
+        gl.uniform4f(P.u('uLook'), look.hand, simOK ? look.wave : 0, look.bubble, look.fill);
+        gl.uniform2f(P.u('uSonic'), look.orb || 0, look.refr || 0);
+        gl.uniform1f(P.u('uRings'), look.rings || 0);
+        gl.uniform1fv(P.u('uHist[0]'), hist); gl.uniform3fv(P.u('uHP[0]'), hpBuf); gl.uniform4fv(P.u('uRip[0]'), ripBuf);
+      }
+    } else gl.uniform4fv(P.u('uRip[0]'), ripBuf);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
   drawUI();
-  requestAnimationFrame(frame);
 }
 
 function drawUI() {
   g.clearRect(0, 0, W, H);
-  g.textBaseline = 'middle';
-  HAND_KEYS.forEach((k, hi) => {
-    const st = hands[k];
-    if (st.down) {
-      g.font = '600 22px system-ui, sans-serif'; g.fillStyle = 'rgba(255,255,255,.95)';
-      g.shadowColor = 'rgba(0,0,40,.35)'; g.shadowBlur = 8;
-      g.fillText(noteName(notes[st.idx] + st.octave + SOUNDS[soundIdx].octave), st.x + 20, st.y - 24);
-      g.shadowBlur = 0;
-    }
-    if (!showStats || st.vis < 0.5) return;
-    // per-hand control meters
-    const rows = [['pitch', 1 - clamp01((st.y / H - TOP) / (BOTTOM - TOP))], ['bright', st.dims.bright],
-                  ['space', st.dims.space], ['shimmer', st.dims.shimmer], ['pan', (st.dims.pan + 1) / 2]];
-    const x0 = hi === 0 ? W - 118 : 10, y0 = H - 150;
-    g.font = '10px ui-monospace, Menlo, monospace';
-    g.fillStyle = 'rgba(255,255,255,.6)'; g.fillRect(x0 - 4, y0 - 20, 112, 96);
-    g.fillStyle = '#334'; g.fillText(k + ' hand', x0, y0 - 10);
-    rows.forEach(([name, v], i) => {
-      const y = y0 + 6 + i * 14;
-      g.fillStyle = '#556'; g.fillText(name, x0, y);
-      g.fillStyle = 'rgba(40,40,80,.15)'; g.fillRect(x0 + 48, y - 3, 56, 6);
-      g.fillStyle = '#3060ff'; g.fillRect(x0 + 48, y - 3, 56 * clamp01(v), 6);
+  g.textBaseline = 'middle'; g.textAlign = 'start';
+  if (role === 'cam') return drawCamOverlay();
+  const dark = LOOKS[lookIdx].liquid;
+  if (harmony.voicing) { // the chord that is sounding
+    g.textAlign = 'center'; g.font = '600 15px system-ui, sans-serif'; g.fillStyle = dark ? 'rgba(220,230,255,.55)' : 'rgba(26,26,46,.5)';
+    g.fillText(CHORDS[harmony.key].name, W / 2, 30);
+    g.textAlign = 'start';
+  }
+  if (loops.rec || loops.layers.length) {   // recording light and one dot per loop
+    const left = loops.rec ? Math.ceil((loopMs() - (performance.now() - loops.rec.t0)) / BEAT_MS) : 0;
+    g.textAlign = 'center'; g.font = '600 13px system-ui, sans-serif';
+    if (loops.rec) { g.fillStyle = '#ff4d4d'; g.fillText(`● REC  ${left}`, W / 2, 54); }
+    loops.layers.forEach((L, i) => {
+      g.fillStyle = L.fadeAt == null ? (dark ? 'rgba(220,230,255,.8)' : 'rgba(26,26,46,.7)') : 'rgba(128,128,128,.4)';
+      g.beginPath(); g.arc(W / 2 + (i - (loops.layers.length - 1) / 2) * 14, 74, 4, 0, Math.PI * 2); g.fill();
+    });
+    g.textAlign = 'start';
+  }
+  if (person.fig && bodyVis > 0.5) [['Right', R_WR], ['Left', L_WR]].forEach(([k, wi]) => { // notes at the moving hands
+    const n = voices[k]?.mainNote(), q = figPx[wi];
+    if (arms[k].level < 0.12 || n == null) return;
+    g.font = '600 22px system-ui, sans-serif'; g.fillStyle = 'rgba(255,255,255,.95)';
+    g.shadowColor = 'rgba(0,0,40,.35)'; g.shadowBlur = 8;
+    g.fillText(noteName(n), q.x + 20, q.y - 24);
+    g.shadowBlur = 0;
+  });
+  if (debugOn) drawDebug(dark);
+  if (!showStats) return;
+  g.font = '10px ui-monospace, Menlo, monospace';
+  ['Right', 'Left'].forEach((k, i) => {   // per-arm meters
+    const a = arms[k], x0 = W - 118, y0 = H - 196 + i * 58;
+    g.fillStyle = dark ? 'rgba(0,0,0,.45)' : 'rgba(255,255,255,.6)'; g.fillRect(x0 - 4, y0 - 20, 112, 50);
+    g.fillStyle = dark ? '#b9c6dc' : '#334'; g.fillText(k + ' arm', x0, y0 - 10);
+    [['height', a.pitch], ['move', k === 'Left' ? a.motion : a.level]].forEach(([label, v], j) => {
+      const y = y0 + 6 + j * 14;
+      g.fillStyle = dark ? '#8fa0bb' : '#556'; g.fillText(label, x0, y);
+      g.fillStyle = dark ? 'rgba(255,255,255,.14)' : 'rgba(40,40,80,.15)'; g.fillRect(x0 + 48, y - 3, 56, 6);
+      g.fillStyle = dark ? '#8fb0ff' : '#3060ff'; g.fillRect(x0 + 48, y - 3, 56 * clamp01(v), 6);
     });
   });
+  drawRoomMap();
 }
 
-// ---------- tracking -> sound ----------
-const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-
-// res: MediaPipe HandLandmarkerResult. Exposed on window so it can be driven with fake data in tests.
-function processResults(res, srcW, srcH) {
-  const now = performance.now();
-  const vw = srcW || video.videoWidth || 640, vh = srcH || video.videoHeight || 480;
-  const s = Math.max(W / vw, H / vh), dw = vw * s, dh = vh * s, dx = (W - dw) / 2, dy = (H - dh) / 2;
-  const used = new Set();
-  const lms = res.landmarks || [];
-  for (let i = 0; i < lms.length && i < 2; i++) {
-    // The image is mirrored for display, so MediaPipe's "Left" is the user's right hand.
-    let key = res.handedness?.[i]?.[0]?.categoryName === 'Left' ? 'Right' : 'Left';
-    if (used.has(key)) key = key === 'Left' ? 'Right' : 'Left';
-    used.add(key);
-    const pts = lms[i].map(p => ({ x: dx + (1 - p.x) * dw, y: dy + p.y * dh }));
-    const st = hands[key];
-    const palm = dist(pts[0], pts[9]) || 1;
-    const pinch = dist(pts[4], pts[8]) / palm;
-    st.pts = pts; st.size = palm; st.seen = now;
-    st.x = (pts[4].x + pts[8].x) / 2; st.y = (pts[4].y + pts[8].y) / 2;
-
-    // continuous dimensions
-    const open = (dist(pts[12], pts[0]) + dist(pts[16], pts[0]) + dist(pts[20], pts[0])) / 3 / palm; // ~1 fist, ~1.9 open
-    const tilt = Math.abs(Math.atan2(pts[9].x - pts[0].x, pts[0].y - pts[9].y));                    // 0 = upright
-    const near = clamp01((palm / Math.min(W, H) - 0.08) / 0.25);
-    const d = st.dims, k = 0.35;
-    d.bright = lerp(d.bright, clamp01((open - 1.0) / 0.8), k);
-    d.space = lerp(d.space, 1 - near, k);
-    d.shimmer = lerp(d.shimmer, clamp01((tilt - 0.25) / 0.9), k);
-    d.pan = (st.x / W) * 2 - 1;
-    st.voice?.shape(d);
-
-    if (!st.down && pinch < PINCH_ON) {
-      st.down = true;
-      st.idx = noteIndexAt(st.y / H, null);
-      st.voice?.on(notes[st.idx] + st.octave);
-      ripple(st.x, st.y);
-    } else if (st.down && pinch > PINCH_OFF) {
-      st.down = false; st.voice?.off();
-    } else if (st.down) {
-      const idx = noteIndexAt(st.y / H, st.idx);
-      if (idx !== st.idx) { st.idx = idx; st.voice?.move(notes[idx] + st.octave); ripple(st.x, st.y, 0.6); }
-    }
+// Top-down map of the room: instrument zones from front to back, the phones, and where the person stands.
+function drawRoomMap() {
+  const s = Math.min(230 / LEN, 115 / WID), w = LEN * s, h = WID * s, x0 = 16, y0 = H - 70 - h;
+  g.fillStyle = LOOKS[lookIdx].liquid ? 'rgba(225,232,245,.8)' : 'rgba(255,255,255,.65)'; g.fillRect(x0 - 8, y0 - 24, w + 92, h + 44);
+  g.font = '9px ui-monospace, Menlo, monospace';
+  g.fillStyle = '#334'; g.fillText('front', x0, y0 - 12);
+  g.textAlign = 'end'; g.fillText('back', x0 + w, y0 - 12);
+  g.textAlign = 'start';   // the chords run across the room
+  g.fillText('left wall:', x0 + w + 8, y0 + 5); g.fillText('home chords', x0 + w + 8, y0 + 16);
+  g.fillText('right wall:', x0 + w + 8, y0 + h - 16); g.fillText('adventurous', x0 + w + 8, y0 + h - 5);
+  g.textAlign = 'center';
+  const wts = mixWeights();
+  g.fillStyle = `rgba(48,96,255,${amb.on ? 0.3 : 0.1})`; g.fillRect(x0, y0, w, h);   // lit while the room steers (still arms)
+  g.fillStyle = '#334'; g.fillText(ZONES[wts.indexOf(Math.max(...wts))].name + (amb.on ? ' · room steers' : ' · hand steers'), x0 + w / 2, y0 + h + 9);
+  g.textAlign = 'start';
+  const names = role === 'solo' ? [CAM] : CAM_NAMES, now = performance.now();
+  for (const name of names) {
+    const c = camGeom(name), px = x0 + c.z * s, py = y0 + c.y * s, live = cams[name] && now - cams[name].seen < freshFor(cams[name]);
+    g.fillStyle = live ? '#1a9e4b' : '#999';
+    g.beginPath(); g.moveTo(px + c.ax * 10, py + c.ay * 10); g.lineTo(px - c.ay * 6, py + c.ax * 6); g.lineTo(px + c.ay * 6, py - c.ax * 6); g.fill();
   }
-  for (const st of Object.values(hands)) { // release voices whose hand disappeared
-    if (st.down && now - st.seen > 250) { st.down = false; st.voice?.off(); }
+  if (person.present) {
+    g.fillStyle = '#e5484d'; g.beginPath(); g.arc(x0 + person.z * s, y0 + person.y * s, 5, 0, Math.PI * 2); g.fill();
   }
 }
-window.processResults = processResults;
 
-// ---------- networking (WebRTC data channels via PeerJS; no server of our own) ----------
-// The camera is the hub with a well-known id derived from the room; any number of screens connect to it.
-let peer, hub, conns = [], seq = 0, lastSeq = -1, retryTimer;
-const net = { status: 'offline', rtt: null, remote: null, lastRx: 0 };
-function loadPeerJS() {
-  return new Promise((ok, err) => {
-    const el = document.createElement('script');
-    el.src = 'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';
-    el.onload = ok; el.onerror = () => err(new Error('Could not load the networking library.'));
-    document.head.append(el);
+// Debug overlay (Debug button or the D key): the tracked joints, the left hand's band, and which gestures fire.
+let debugOn = CFG.debug.on || Q.get('debug') === '1';
+const JOINTS = ['nose', 'Lsh', 'Rsh', 'Lel', 'Rel', 'Lwr', 'Rwr', 'Lhip', 'Rhip', 'Lkn', 'Rkn', 'Lan', 'Ran'];
+function drawDebug() {
+  const now = performance.now(), w = 236, x0 = W - w - 10, y0 = 10, bh = 190;
+  g.fillStyle = 'rgba(0,0,0,.78)'; g.fillRect(x0, y0, w, bh + 172);
+  g.font = '9px ui-monospace, Menlo, monospace'; g.textAlign = 'start'; g.lineWidth = 1.5;
+  // the tracked joints, drawn against the body (torso = 44 px): green = seen, red = guessed
+  const T = 44, cx = x0 + 82, cy = y0 + 104, f = person.present && person.fig;
+  if (f) {
+    const P = i => ({ x: cx + f[i].x * T, y: cy + f[i].y * T, v: f[i].v });
+    g.strokeStyle = 'rgba(255,255,255,.3)';
+    for (const [a, b] of BODY_SEGS) { if (a === b) continue; const pa = P(a), pb = P(b); g.beginPath(); g.moveTo(pa.x, pa.y); g.lineTo(pb.x, pb.y); g.stroke(); }
+    JOINTS.forEach((n, i) => {
+      const q = P(i); g.fillStyle = q.v >= SEEN ? '#3ddc84' : '#ff5a5a';
+      g.beginPath(); g.arc(q.x, q.y, 3, 0, Math.PI * 2); g.fill();
+      g.fillStyle = 'rgba(255,255,255,.75)'; g.fillText(n, q.x + 5, q.y - 4);
+    });
+  } else { g.fillStyle = '#ff5a5a'; g.fillText('no body tracked', x0 + 12, cy); }
+  // the left hand's bands: the current one lit, the dead zones shaded, a line at the hand's height
+  const bx = x0 + w - 62, by = y0 + 12, bw = 52, hh = bh - 24, Y = v => by + hh * (1 - v), e = [0, ...CFG.bands.edges, 1];
+  ZONES.forEach((z, i) => {
+    g.fillStyle = i === band.idx ? 'rgba(90,150,255,.75)' : 'rgba(255,255,255,.1)';
+    g.fillRect(bx, Y(e[i + 1]) + 1, bw, Y(e[i]) - Y(e[i + 1]) - 2);
+    g.fillStyle = '#fff'; g.fillText(z.name, bx + 4, (Y(e[i]) + Y(e[i + 1])) / 2);
+  });
+  g.fillStyle = 'rgba(255,90,90,.35)';
+  for (const v of CFG.bands.edges) g.fillRect(bx, Y(v + CFG.bands.deadZone), bw, Y(v - CFG.bands.deadZone) - Y(v + CFG.bands.deadZone));
+  g.fillStyle = '#ffd24d'; g.fillRect(bx - 5, Y(arms.Left.pitch) - 1, bw + 10, 2);
+  // gestures: a lit dot = firing right now
+  const pct = v => (v * 100).toFixed(0) + '%', n = voices.Right?.mainNote();
+  const rows = [
+    [arms.Right.level > 0.05, 'right arm plays', (n != null ? noteName(n) + ' · ' : '') + 'move ' + pct(arms.Right.motion)],
+    [arms.Left.motion > CFG.ambient.armActive, 'left hand: band', ZONES[band.idx].name + (soundMode ? ' (button fixes sound)' : '')],
+    [person.steer === 'hand', 'harmony from hand', person.steer === 'hand' ? 'out ' + pct(arms.Right.side) : 'room steers'],
+    [loops.together, 'hands together', ''],
+    [!!loops.rec, 'recording loop', `${loops.layers.filter(l => l.fadeAt == null).length}/${CFG.loop.maxLayers} loops`],
+    [now - body.kickAt < 250, 'kick', `leg ${body.legSpeed.toFixed(1)} of ${CFG.kick.speed}`],
+    [body.crouched, 'crouch', `${pct(body.depth)} of ${pct(CFG.crouch.down)}`],
+    [now - body.hitAt < 500, 'drop hit', ''],
+    [amb.on, 'ambient walk', `${amb.speed.toFixed(1)} m/s · swell ${pct(amb.walk)}`],
+  ];
+  rows.forEach(([on, label, detail], i) => {
+    const y = y0 + bh + 14 + i * 17;
+    g.fillStyle = on ? '#3ddc84' : 'rgba(255,255,255,.18)'; g.beginPath(); g.arc(x0 + 14, y, 4.5, 0, Math.PI * 2); g.fill();
+    g.fillStyle = on ? '#fff' : 'rgba(255,255,255,.6)'; g.fillText(label, x0 + 26, y);
+    g.fillStyle = 'rgba(255,255,255,.6)'; g.fillText(detail, x0 + 122, y);
   });
 }
+
+// On a phone: its own camera picture with the skeleton it found, so it can be aimed.
+let local = null;
+function drawCamOverlay() {
+  if (!local?.l || !video.videoWidth) return;
+  const vw = video.videoWidth, vh = video.videoHeight, sc = Math.min(W / vw, H / vh), ox = (W - vw * sc) / 2, oy = (H - vh * sc) / 2;
+  const P = i => ({ x: ox + local.l[i * 3] * vw * sc, y: oy + local.l[i * 3 + 1] * vh * sc, v: local.l[i * 3 + 2] });
+  g.lineWidth = 5; g.lineCap = 'round'; g.strokeStyle = 'rgba(80,200,255,.9)';
+  for (const [a, b] of BODY_SEGS) {
+    const pa = P(a), pb = P(b);
+    if (a === b || Math.min(pa.v, pb.v) < SEEN) continue;
+    g.beginPath(); g.moveTo(pa.x, pa.y); g.lineTo(pb.x, pb.y); g.stroke();
+  }
+  for (const i of [L_WR, R_WR]) { const p = P(i); g.fillStyle = '#ffd24d'; g.beginPath(); g.arc(p.x, p.y, 9, 0, Math.PI * 2); g.fill(); }
+}
+
+// ---------- conductor: picks the chords ----------
+// Runs on the computer that plays the sound. Each bar it asks nextChord() for a chord near the color the
+// person's left/right position asks for, sooner when they moved far across the room. With nobody in the room,
+// the harmony drifts back home.
+let nextBeatAt = 0, beats = 0, lastConduct = 0;
+function conduct() {
+  const now = performance.now();
+  if (now - lastTrack > 50) track(now, null);            // nothing from the phones: let the sound fade
+  // harmony: the right hand steers it while the arms are in use; with still arms, where you stand does
+  const dt = Math.min(0.2, (now - lastConduct) / 1000), glide = s => 1 - Math.exp(-dt / s);
+  lastConduct = now;
+  person.steer = now - person.armsAt < CFG.ambient.idleMs ? 'hand' : 'room';
+  if (tap.down) harmony.target = tap.lat;
+  else if (person.present) harmony.target = lerp(harmony.target, person.steer === 'hand' ? arms.Right.side : clamp01(person.y / WID), glide(CFG.harmony.smoothS));
+  else harmony.target = lerp(harmony.target, 0.1, 0.002);
+  // ambient: walking around with still arms swells the pad, and how deep in the room you are sets its brightness
+  const A = CFG.ambient, sp = person.present && amb.z != null && dt > 0 ? Math.hypot(person.z - amb.z, person.y - amb.y) / dt : 0;
+  amb.z = person.present ? person.z : null; amb.y = person.y;
+  amb.speed = lerp(amb.speed, Math.min(sp, 3), glide(0.5));
+  amb.on = person.present && person.steer === 'room' && !tap.down;
+  amb.walk = amb.on ? clamp01((amb.speed - A.walkMin) / (A.walkFull - A.walkMin)) : 0;
+  if (ctx) {
+    padBus.gain.setTargetAtTime(0.6 + A.padBoost * amb.walk, ctx.currentTime, 0.4);
+    padTone.frequency.setTargetAtTime(amb.on ? lerp(A.toneFront, A.toneBack, clamp01(person.z / LEN)) : 1300, ctx.currentTime, 0.6);
+  }
+  if (amb.walk > 0.2 && now - amb.rip > 600 && person.fig) { amb.rip = now; const q = mid(figPx[L_HIP], figPx[R_HIP]); ripple(q.x, q.y, 0.5 * amb.walk); }
+  runLoops(now);
+  const kb = glide(CFG.bands.blendS);                          // crossfade to the left hand's instrument
+  band.w = band.w.map((w, i) => w + ((i === band.idx) - w) * kb);
+  if (now < nextBeatAt) return;
+  nextBeatAt = now - nextBeatAt < BEAT_MS ? nextBeatAt + BEAT_MS : now + BEAT_MS; // steady beats; restart after a stall
+  beats++;
+  const far = harmony.voicing && Math.abs(CHORDS[harmony.key].color - harmony.target) > FAR;
+  if (harmony.voicing && beats < 4 && !(far && beats >= MIN_BEATS)) return;
+  beats = 0;
+  const pick = harmony.voicing ? nextChord(harmony.key, harmony.recent, harmony.target, harmony.voicing)
+                               : { k: 'I', v: voiceChord(CHORDS.I, null) };      // the first bar: home
+  harmony.recent = [...harmony.recent, pick.k].slice(-4);
+  harmony.key = pick.k; harmony.voicing = pick.v; harmony.bar++;
+  if (ctx) playPad(pick.v);
+  applyArm('Right', now); applyArm('Left', now);        // held notes move to the nearest note that fits
+}
+
+// ---------- networking (WebRTC data channels via PeerJS; no server of our own) ----------
+// Each phone is a hub with a well-known id from the room and its name (front, back); the computer, and any
+// other screens, connect to every phone. Only body keypoints travel, a few hundred bytes per frame.
+let peer, conns = [], seq = 0, retryTimer, reinit = false;
+const net = { status: 'offline' };
+const hubs = {};   // on a screen, per phone: { conn, status, rtt, lastRx, lastSeq, remote, timer }
+const loadPeerJS = () => loadScript('https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js');
 function peerOpts() { // ?peer=host:port points at a self-hosted PeerJS server instead of the public one
   const p = Q.get('peer'); if (!p) return {};
-  const [host, port] = p.split(':'), local = host === 'localhost' || host === '127.0.0.1';
-  return { host, port: +port || (local ? 9000 : 443), path: '/', secure: !local };
+  const [host, port] = p.split(':'), loc = host === 'localhost' || host === '127.0.0.1';
+  return { host, port: +port || (loc ? 9000 : 443), path: '/', secure: !loc };
 }
 function initCamNet() {
   net.status = 'connecting…';
-  peer = new Peer(HUB_ID, peerOpts());
+  peer = new Peer(hubId(CAM), peerOpts());
   peer.on('open', () => { net.status = 'ready'; });
   peer.on('connection', c => {
     const drop = () => { conns = conns.filter(x => x !== c); };
-    c.on('open', () => { conns.push(c); c.send(configMsg()); });
+    c.on('open', () => conns.push(c));
     c.on('data', d => { if (d?.t === 'p') c.send({ t: 'q', ts: d.ts }); });
     c.on('close', drop); c.on('error', drop);
   });
   peer.on('disconnected', () => { net.status = 'reconnecting…'; if (!peer.destroyed) peer.reconnect(); });
   peer.on('error', e => {
-    net.status = e.type === 'unavailable-id' ? `room "${ROOM}" already has a camera` : 'error: ' + e.type;
+    net.status = e.type === 'unavailable-id' ? `room "${ROOM}" already has a "${CAM}" phone` : 'error: ' + e.type;
     if (['unavailable-id', 'network', 'server-error', 'socket-error', 'socket-closed'].includes(e.type)) {
       clearTimeout(retryTimer);
       retryTimer = setTimeout(() => { peer.destroy(); conns = []; initCamNet(); }, 3000);
     }
   });
 }
-function broadcast(res) {
-  if (!conns.length) return;
-  const r = v => Math.round(v * 1e4) / 1e4;
-  const msg = { t: 'h', n: seq++, vw: video.videoWidth, vh: video.videoHeight,
-    l: (res.landmarks || []).map(lm => lm.flatMap(p => [r(p.x), r(p.y)])),
-    h: (res.handedness || []).map(h => h[0]?.categoryName),
-    fps: Math.round(stat.fps), inf: r(stat.infer), age: stat.age == null ? null : Math.round(stat.age) };
-  for (const c of conns) if (c.open) c.send(msg);
-}
-const configMsg = () => ({ t: 'c', s: soundIdx, c: scaleIdx });
-function sendConfig() { for (const c of conns) if (c.open) c.send(configMsg()); }
+function broadcast(msg) { for (const c of conns) if (c.open) c.send(msg); }
 
 function initViewNet() {
   net.status = 'connecting…';
   peer = new Peer(peerOpts());
-  peer.on('open', connectHub);
+  peer.on('open', () => { net.status = 'online'; reinit = false; CAM_NAMES.forEach(connectHub); });
   peer.on('disconnected', () => { if (!peer.destroyed) peer.reconnect(); });
   peer.on('error', e => {
-    if (e.type === 'peer-unavailable') { net.status = 'waiting for camera…'; retry(1500); }
-    else { net.status = 'error: ' + e.type; retry(3000); }
+    const name = CAM_NAMES.find(n => String(e.message).includes(hubId(n)));
+    if (e.type === 'peer-unavailable' && name) { hubs[name].status = 'waiting for phone…'; retryHub(name, 1500); }
+    else if (e.type !== 'peer-unavailable') net.status = 'error: ' + e.type;
   });
-  setInterval(() => { if (hub?.open) hub.send({ t: 'p', ts: performance.now() }); }, 1000);
 }
-function retry(ms) { clearTimeout(retryTimer); retryTimer = setTimeout(connectHub, ms); }
-function connectHub() {
-  if (hub?.open) return;
-  if (peer.destroyed) { initViewNet(); return; }
-  if (peer.disconnected) { peer.reconnect(); retry(1500); return; }
-  try { hub?.close(); } catch (e) {}
-  const c = hub = peer.connect(HUB_ID, { serialization: 'json' });
-  net.status = 'looking for camera…';
-  c.on('open', () => { net.status = 'connected'; lastSeq = -1; });
-  c.on('data', onHubData);
-  c.on('close', () => { if (hub === c) { net.status = 'camera disconnected'; hub = null; retry(1000); } });
-  retry(6000); // if nothing opens, try again
+setInterval(() => { for (const h of Object.values(hubs)) if (h.conn?.open) h.conn.send({ t: 'p', ts: performance.now() }); }, 1000);
+function retryHub(name, ms) { const h = hubs[name]; clearTimeout(h.timer); h.timer = setTimeout(() => connectHub(name), ms); }
+function connectHub(name) {
+  const h = hubs[name] ||= { status: 'looking for phone…', rtt: null, lastRx: 0, lastSeq: -1, remote: null };
+  if (h.conn?.open) return;
+  if (peer.destroyed) { if (!reinit) { reinit = true; initViewNet(); } return; }
+  if (peer.disconnected) { peer.reconnect(); retryHub(name, 1500); return; }
+  try { h.conn?.close(); } catch (e) {}
+  const c = h.conn = peer.connect(hubId(name), { serialization: 'json' });
+  h.status = 'looking for phone…';
+  c.on('open', () => { h.status = 'connected'; h.lastSeq = -1; });
+  c.on('data', d => onHubData(name, d));
+  c.on('close', () => { if (h.conn === c) { h.status = 'phone disconnected'; h.conn = null; retryHub(name, 1000); } });
+  retryHub(name, 15000); // if nothing opens, try again (a slow handshake gets time to finish)
 }
-function onHubData(d) {
-  if (!d) return;
-  if (d.t === 'h') {
-    if (d.n <= lastSeq && lastSeq - d.n < 1000) return; // stale packet that arrived out of order
-    lastSeq = d.n; net.lastRx = performance.now(); net.remote = d;
-    processResults({
-      landmarks: d.l.map(a => { const pts = []; for (let i = 0; i < a.length; i += 2) pts.push({ x: a[i], y: a[i + 1] }); return pts; }),
-      handedness: d.h.map(n => [{ categoryName: n }]),
-    }, d.vw, d.vh);
-  } else if (d.t === 'c') { setSound(d.s); setScale(d.c); }
-  else if (d.t === 'q') net.rtt = ema(net.rtt, performance.now() - d.ts, 0.3);
+function onHubData(name, d) {
+  const h = hubs[name];
+  if (!d || !h) return;
+  if (d.t === 'b') {
+    if (d.n <= h.lastSeq && h.lastSeq - d.n < 1000) return; // stale packet that arrived out of order
+    h.lastSeq = d.n; h.lastRx = performance.now(); h.remote = d;
+    onSkeleton(name, d);
+  } else if (d.t === 'q') h.rtt = ema(h.rtt, performance.now() - d.ts, 0.3);
 }
 
 // ---------- latency stats ----------
-const stat = { fps: 0, infer: 0, age: null, frames: 0, t0: performance.now(), delegate: '-' };
+const stat = { fps: 0, infer: 0, age: null, frames: 0, t0: performance.now(), delegate: '-', lens: LENS };
 const ema = (old, v, k = 0.1) => old ? old + (v - old) * k : v;
 function updateHud() {
+  $('hint').classList.toggle('hidden', !((role === 'view' || role === 'demo') && ctx && ctx.state !== 'running'));
   const base = (ctx?.baseLatency || 0) * 1000;
   const out = ctx?.outputLatency != null ? ctx.outputLatency * 1000 : null;
   const audio = out != null ? Math.max(out, base) : base;
   const audioLine = `audio out  ${audio.toFixed(0)} ms${out == null ? ' (buffer only)' : ''} · ` +
-    `${ctx ? (ctx.state === 'running' ? 'on' : 'BLOCKED – tap the screen') : 'off'} · level ${(level * 100).toFixed(0)}%\n`;
-  if (role === 'view') {
-    const r = net.remote, live = r && performance.now() - net.lastRx < 1000;
-    const hop = net.rtt != null ? net.rtt / 2 : null;
-    const pipe = r ? (r.age != null ? r.age : r.inf + (r.fps ? 500 / r.fps : 0)) : 0;
-    hud.textContent =
-      `room       ${ROOM} · ${net.status}\n` +
-      `camera     ${live ? `${r.fps} fps · inference ${r.inf.toFixed(0)} ms · frame age ${r.age ?? 'n/a'}` : 'no data'}\n` +
-      `network    ${hop != null ? hop.toFixed(0) + ' ms one way' : '–'}\n` + audioLine +
-      `≈ total    ${live && hop != null ? (pipe + hop + audio).toFixed(0) + ' ms' + (r.age == null ? ' + camera' : '') : '–'}`;
-    return;
-  }
-  const frameMs = stat.fps ? 1000 / stat.fps : 0;
-  const pipeline = stat.age != null ? stat.age : stat.infer + frameMs / 2;
-  let txt =
-    `camera     ${video.videoWidth}x${video.videoHeight} @ ${stat.fps.toFixed(0)} fps\n` +
+    `${ctx ? (ctx.state === 'running' ? 'on' : 'BLOCKED – press any key') : 'off'} · level ${(level * 100).toFixed(0)}%\n`;
+  const now = performance.now();
+  const w = mixWeights(), mix = ZONES.map((z, i) => w[i] > 0.04 ? `${z.name} ${(w[i] * 100).toFixed(0)}%` : null).filter(Boolean).join(' / ');
+  const personLine = (person.present ? `person     z ${person.z.toFixed(1)} m · y ${person.y.toFixed(1)} m · arms from ${person.primary}\n`
+                                     : 'person     nobody seen\n') + `sound      ${mix}${soundMode ? ' (fixed)' : ''}\n`;
+  const chordLine = `harmony    ${harmony.voicing ? CHORDS[harmony.key].name + ' · bar ' + harmony.bar : '–'} · steering ${(harmony.target * 100).toFixed(0)}% (${tap.down ? 'touch' : person.steer})\n`;
+  const camLines = `camera     ${video.videoWidth}x${video.videoHeight} @ ${stat.fps.toFixed(0)} fps · ${stat.lens} · MoveNet @${DET}px\n` +
     `inference  ${stat.infer.toFixed(1)} ms (${stat.delegate})\n` +
     `frame age  ${stat.age != null ? stat.age.toFixed(0) + ' ms' : 'n/a'}\n`;
-  if (role === 'cam') {
-    txt += `room       ${ROOM} · ${conns.length ? conns.length + ' screen' + (conns.length > 1 ? 's' : '') + ' connected' : net.status + ', no screens yet'}\n` +
-           `view link  ${linkFor('view').replace(/^https?:\/\//, '')}`;
-  } else {
-    txt += audioLine + `≈ total    ${(pipeline + audio).toFixed(0)} ms${stat.age == null ? ' + camera' : ''}`;
+  if (role === 'view') {
+    let txt = `room       ${ROOM} · ${net.status}\n`, total = null;
+    for (const name of CAM_NAMES) {
+      const h = hubs[name], r = h?.remote, live = r && now - h.lastRx < 1000, hop = h?.rtt != null ? h.rtt / 2 : null;
+      txt += `${name.padEnd(10)} ${h ? h.status : 'starting…'}` + (live ? ` · ${r.fps} fps · inference ${r.inf.toFixed(0)} ms · age ${r.age ?? 'n/a'}` +
+        ` · net ${hop != null ? hop.toFixed(0) + ' ms' : '–'}${r.l ? ' · person' : ''}` : '') + '\n';
+      if (name === person.primary && live && hop != null) total = (r.age ?? r.inf + (r.fps ? 500 / r.fps : 0)) + hop + audio;
+    }
+    hud.textContent = txt + personLine + chordLine + audioLine + `≈ total    ${total != null ? total.toFixed(0) + ' ms' : '–'}`;
+    return;
   }
-  hud.textContent = txt;
+  const pipeline = stat.age != null ? stat.age : stat.infer + (stat.fps ? 500 / stat.fps : 0);
+  if (role === 'cam') {
+    hud.textContent = camLines + `person     ${local?.l ? 'in view' : 'nobody in view'}\n` +
+      `room       ${ROOM} · this phone: ${CAM} · ${conns.length ? conns.length + ' screen' + (conns.length > 1 ? 's' : '') + ' connected' : net.status + ', no screens yet'}\n` +
+      `screen     ${linkFor('view').replace(/^https?:\/\//, '')}`;
+  } else {
+    hud.textContent = camLines + personLine + chordLine + audioLine + `≈ total    ${(pipeline + audio).toFixed(0)} ms${stat.age == null ? ' + camera' : ''}`;
+  }
 }
 setInterval(updateHud, 250);
 
 // ---------- camera loop ----------
-let landmarker;
-function onFrame(now, meta) {
-  if (video.readyState >= 2 && landmarker) {
+// One frame at a time: frames that arrive while the model is busy are skipped, never queued, so what is
+// sent is always the newest picture.
+let detector;
+async function onFrame(now, meta) {
+  if (video.readyState >= 2 && detector) {
     const t = performance.now();
-    const res = landmarker.detectForVideo(video, t);
+    let poses = [];
+    try { poses = await detector.estimatePoses(video); } catch (e) { console.error(e); }
     const t1 = performance.now();
-    handleLocal(res);
+    handleLocal(pickPerson(poses));
     stat.infer = ema(stat.infer, t1 - t);
     if (meta?.captureTime) stat.age = ema(stat.age, t1 - meta.captureTime);
     stat.frames++;
@@ -540,55 +1431,146 @@ function onFrame(now, meta) {
   }
   schedule();
 }
-function handleLocal(res) { processResults(res); if (role === 'cam') broadcast(res); }
-window.handleLocal = handleLocal;
+// MoveNet pose → the compact message a phone sends (solo mode feeds it straight in).
+function poseMsg(pose, vw, vh) {
+  const k = pose && pose.score >= 0.2 ? pose.keypoints : null, r4 = v => Math.round(v * 1e4) / 1e4;
+  return { t: 'b', n: seq++, vw, vh, fov: FOV,
+    l: k ? KP.flatMap(i => [r4(k[i].x / vw), r4(k[i].y / vh), Math.round(k[i].score * 100) / 100]) : null,
+    fps: Math.round(stat.fps), inf: r4(stat.infer), age: stat.age == null ? null : Math.round(stat.age) };
+}
+function handleLocal(pose) {
+  local = poseMsg(pose, video.videoWidth, video.videoHeight);
+  if (role === 'cam') broadcast(local); else onSkeleton(CAM, local);
+}
+window.onSkeleton = onSkeleton;   // so tests can drive it with fake bodies
 function schedule() {
   if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(onFrame);
   else requestAnimationFrame(t => onFrame(t, null));
 }
 
-async function createLandmarker() {
-  const { HandLandmarker, FilesetResolver } = await import(`${MP_URL}/vision_bundle.mjs`);
-  const fileset = await FilesetResolver.forVisionTasks(`${MP_URL}/wasm`);
-  const opts = d => ({
-    baseOptions: { modelAssetPath: MODEL_URL, delegate: d },
-    runningMode: 'VIDEO', numHands: 2,
-    minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5,
-  });
-  try { landmarker = await HandLandmarker.createFromOptions(fileset, opts('GPU')); stat.delegate = 'GPU'; }
-  catch (e) { landmarker = await HandLandmarker.createFromOptions(fileset, opts('CPU')); stat.delegate = 'CPU'; }
+// The model sees everyone in the picture; follow one person: the same one as last frame if they are still
+// there, otherwise the biggest (nearest) one.
+let lastPick = null;
+function pickPerson(poses) {
+  const ok = poses.filter(p => p.score >= 0.2);
+  if (!ok.length) { lastPick = null; return null; }
+  const k = p => p.keypoints, centre = p => mid(k(p)[5], k(p)[6]);
+  const size = p => (dist(k(p)[5], k(p)[11]) + dist(k(p)[6], k(p)[12])) * p.score;
+  let best = lastPick && ok.reduce((a, b) => dist(centre(a), lastPick) <= dist(centre(b), lastPick) ? a : b);
+  if (!best || dist(centre(best), lastPick) > 0.2 * video.videoWidth) best = ok.reduce((a, b) => size(a) >= size(b) ? a : b);
+  lastPick = centre(best);
+  return best;
 }
 
-async function start(chosen) {
+function loadScript(src) {
+  return new Promise((ok, err) => {
+    const el = document.createElement('script');
+    el.src = src; el.onload = ok; el.onerror = () => err(new Error('Could not load ' + src.split('/').pop()));
+    document.head.append(el);
+  });
+}
+// localStorage can be blocked (private mode, settings); remembering the backend is only a shortcut
+const store = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } },
+                set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} } };
+const tfLib = lib => loadScript(`https://cdn.jsdelivr.net/npm/@${lib}`);
+async function makeDetector(backend) {
+  if (!await tf.setBackend(backend)) throw new Error(backend + ' unavailable');
+  await tf.ready();
+  // smoothing happens on the computer (One Euro filters), so the phone sends raw keypoints, with no extra lag
+  const d = await poseDetection.createDetector(poseDetection.SupportedModels.MoveNet,
+    { modelType: poseDetection.movenet.modelType.MULTIPOSE_LIGHTNING, multiPoseMaxDimension: DET, modelUrl: MODEL_URL,
+      enableTracking: false, enableSmoothing: false });
+  await d.estimatePoses(video);   // compile the GPU programs before the first real frame
+  return d;
+}
+async function timeDetector(d, n = 10) {
+  await d.estimatePoses(video);
+  const t = performance.now();
+  for (let i = 0; i < n; i++) await d.estimatePoses(video);
+  return (performance.now() - t) / n;
+}
+// WebGPU (Safari 26 / iOS 26, Chrome) can be faster than WebGL, but not on every phone: with &backend=auto the
+// first start times both and remembers the faster one on this phone (&backend=webgl or webgpu forces one).
+async function createDetector() {
+  for (const lib of ['tensorflow/tfjs-core@4.22.0/dist/tf-core.min.js', 'tensorflow/tfjs-converter@4.22.0/dist/tf-converter.min.js',
+                     'tensorflow/tfjs-backend-webgl@4.22.0/dist/tf-backend-webgl.min.js', 'tensorflow-models/pose-detection@2.1.3/dist/pose-detection.min.js'])
+    await tfLib(lib);
+  let options = BACKEND === 'auto' ? ['webgpu', 'webgl'] : [BACKEND];
+  if (options.includes('webgpu')) {
+    const ok = navigator.gpu && await navigator.gpu.requestAdapter().catch(() => null) &&
+      await tfLib('tensorflow/tfjs-backend-webgpu@4.22.0/dist/tf-backend-webgpu.min.js').then(() => true, () => false);
+    if (!ok) options = options.filter(b => b !== 'webgpu');
+  }
+  if (!options.length) options = ['webgl'];
+  const memo = `hitl-backend-${DET}`, known = BACKEND === 'auto' && store.get(memo);
+  if (options.includes(known)) options = [known];
+  let best = null;
+  for (const b of options) {
+    let slow;
+    try {
+      if (options.length > 1) $('msg').textContent = `Timing body tracking on ${b}…`;
+      // WebGPU that takes too long to even start (shader compile) is not the fast one. TensorFlow.js can't
+      // cancel a backend switch, so remember WebGL and start again from a clean page.
+      if (b === 'webgpu' && options.length > 1)
+        slow = setTimeout(() => { store.set(memo, 'webgl'); if (store.get(memo) === 'webgl') location.reload(); }, 20000);
+      const d = await makeDetector(b), ms = options.length > 1 ? await timeDetector(d) : 0;
+      console.log(`MoveNet on ${b}: ${ms.toFixed(1)} ms`);
+      if (!best || ms < best.ms) { best?.d.dispose(); best = { d, b, ms }; } else d.dispose();
+    } catch (e) { console.warn(b, e); } finally { clearTimeout(slow); }
+  }
+  if (!best) best = { d: await makeDetector('webgl'), b: 'webgl' };
+  if (tf.getBackend() !== best.b) await tf.setBackend(best.b);
+  if (BACKEND === 'auto') store.set(memo, best.b);
+  detector = best.d; stat.delegate = best.b;
+}
+
+async function start(chosen, camName) {
   const msg = $('msg'), btns = document.querySelectorAll('.go');
   btns.forEach(b => b.disabled = true);
   try {
     role = chosen;
-    history.replaceState(null, '', `?role=${role}&room=${ROOM}${Q.get('peer') ? '&peer=' + Q.get('peer') : ''}`);
+    if (camName) CAM = camName;
+    document.body.classList.toggle('cam', role === 'cam'); setLook(lookIdx);
+    const extra = (role === 'cam' ? `&cam=${CAM}` : '') + [...Q].filter(([k]) => !['role', 'room', 'cam'].includes(k)).map(([k, v]) => `&${k}=${encodeURIComponent(v)}`).join('');
+    try { history.replaceState(null, '', `?role=${role}&room=${ROOM}${extra}`); } catch (e) {}
     resize();
-    if (role !== 'cam' && !ctx) { // sound lives on the screen; audio must be created inside the tap for iOS
-      initAudio(); await ctx.resume();
-      hands.Left.voice = new Voice(); hands.Right.voice = new Voice(); tapVoice = new Voice();
-      tapVoice.shape({ bright: 0.7, space: 0.6, shimmer: 0.1, pan: 0 });
+    if (role !== 'cam' && !ctx) { // sound lives on the computer; audio must be created inside the tap for iOS
+      initAudio();
+      // Never wait on this: without a tap or key press the browser may keep audio suspended (see unlockAudio).
+      ctx.resume().catch(() => {});
+      voices.Right = new ArmVoice('Right'); voices.Left = new ArmVoice('Left');
     }
-    if (role !== 'view') {
+    if (role === 'solo' || role === 'cam') {
       msg.textContent = 'Requesting camera…';
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera needs HTTPS (or localhost).');
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } },
-      });
+      // a phone in the room uses its back camera (better, and its screen shows the picture for aiming)
+      const facingMode = Q.get('facing') || 'environment';   // the back camera: better, and it faces the room
+      let stream;
+      for (const video of [{ facingMode, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } }, { facingMode }, true]) {
+        try { stream = await navigator.mediaDevices.getUserMedia({ audio: false, video }); break; } // fall back to plainer requests
+        catch (e) { if (video === true) throw e; }
+      }
+      if (LENS === 'ultra') {   // device names are only readable once the camera is allowed
+        const ultra = (await navigator.mediaDevices.enumerateDevices()).find(d => d.kind === 'videoinput' && /ultra/i.test(d.label));
+        if (ultra) {
+          stream.getTracks().forEach(t => t.stop());
+          stream = await navigator.mediaDevices.getUserMedia({ audio: false,
+            video: { deviceId: { exact: ultra.deviceId }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } } });
+        } else { stat.lens = 'wide (no ultra-wide camera found)'; if (!Q.has('fov')) FOV = 67; }
+      }
       video.srcObject = stream; await video.play();
-      msg.textContent = 'Loading hand model (~8 MB)…';
-      await createLandmarker();
+      msg.textContent = 'Loading body tracking (~9 MB, first time only)…';
+      await createDetector();
     }
-    if (role !== 'solo') {
+    if (role === 'cam' || role === 'view') {
       msg.textContent = 'Connecting…';
       await loadPeerJS();
       role === 'cam' ? initCamNet() : initViewNet();
     }
     $('start').classList.add('hidden');
-    if (role !== 'view') schedule();
+    if (role === 'solo' || role === 'cam') schedule();
+    if (role === 'demo') startDemo();
+    if (role !== 'cam') setInterval(conduct, 25);   // the computer with the sound picks the chords
     keepAwake();
   } catch (e) {
     console.error(e);
@@ -596,52 +1578,113 @@ async function start(chosen) {
     btns.forEach(b => b.disabled = false);
   }
 }
+// Browsers only let a page make sound after some user input. The screen role starts by itself, so the
+// first key press, remote button, click or touch (whenever it comes) unlocks the sound.
+function unlockAudio() { if (ctx && ctx.state !== 'running') ctx.resume().catch(() => {}); }
+for (const ev of ['keydown', 'pointerdown', 'touchstart', 'click']) addEventListener(ev, unlockAudio, true);
+// Demo role: a stand-in figure wanders the room and waves its arms, so the looks and the sound can be tried
+// without a camera. Touching the screen takes over (touch plays the right arm) and the figure steps out;
+// it comes back a few seconds after the last touch.
+let lastTouch = -1e9;
+function startDemo() {
+  $('statsBtn').click();   // previews start clean
+  setInterval(() => {
+    const now = performance.now(), t = now / 1000, vw = 640, vh = 480;
+    if (tap.down) lastTouch = now;
+    if (now - lastTouch < 5000) return onSkeleton('front', { vw, vh, fov: 67, l: null, fps: 30, inf: 0, age: 0 });
+    const T = 80 + 28 * Math.sin(t * 0.11);                        // torso length in pixels: nearer / further
+    const cx = vw * (0.5 + 0.3 * Math.sin(t * 0.07)), hy = 300;    // drifting left and right
+    const sh = { x: cx, y: hy - T }, pts = [];
+    const arm = (side, ph) => {                                      // one arm sweeping up and down, in bursts
+      const burst = Math.max(0, Math.sin(t * 0.5 + ph)), a = -0.2 + 1.5 * (0.5 + 0.5 * Math.sin(t * 0.33 + ph * 2)) + 0.5 * burst * Math.sin(t * 5 + ph);
+      const s0 = { x: cx + side * T * 0.36, y: sh.y }, L = T * 0.62;
+      const el = { x: s0.x + side * L * Math.sin(a) * 0.9, y: s0.y + L * Math.cos(a) };
+      return [s0, el, { x: el.x + side * L * Math.sin(a + 0.4 * burst), y: el.y + L * Math.cos(a + 0.4 * burst) }];
+    };
+    const [ls, le, lw] = arm(-1, 0), [rs, re, rw] = arm(1, 2.1);
+    const hipL = { x: cx - T * 0.25, y: hy }, hipR = { x: cx + T * 0.25, y: hy };
+    const leg = h => [{ x: h.x, y: h.y + T * 0.8 }, { x: h.x, y: h.y + T * 1.55 }];
+    const [lk, la] = leg(hipL), [rk, ra] = leg(hipR);
+    for (const p of [{ x: cx, y: sh.y - T * 0.42 }, ls, rs, le, re, lw, rw, hipL, hipR, lk, rk, la, ra]) pts.push(p.x / vw, p.y / vh, 0.9);
+    onSkeleton('front', { vw, vh, fov: 67, l: pts, fps: 30, inf: 0, age: 0 });
+  }, 33);
+}
 function keepAwake() { navigator.wakeLock?.request('screen').catch(() => {}); }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && role) keepAwake(); });
 document.querySelectorAll('.go').forEach(b => {
-  if (role && b.dataset.role !== role) b.classList.add('hidden'); // a role link shows just its own button
+  // a role link shows just its own button
+  if (role && b.dataset.role !== role) b.classList.add('hidden');
   b.onclick = () => start(b.dataset.role);
 });
 $('room').textContent = 'Room: ' + ROOM;
+// a screen or phone link starts by itself: nobody can tap a TV, and a phone on a stand shouldn't need it
+if (role === 'view' || role === 'cam' || role === 'demo') setTimeout(() => start(role), 0);
 
 // ---------- controls ----------
 function setSound(i) {
-  soundIdx = i % SOUNDS.length;
-  $('soundBtn').textContent = 'Sound: ' + SOUNDS[soundIdx].name;
-  for (const v of [hands.Left.voice, hands.Right.voice, tapVoice]) v?.applySound();
-  for (const st of Object.values(hands)) if (st.down) st.voice?.move(notes[st.idx] + st.octave);
+  soundMode = (i + SOUND_MODES.length) % SOUND_MODES.length;
+  $('soundBtn').textContent = 'Sound: ' + SOUND_MODES[soundMode];
 }
-function setScale(i) {
-  if (i % SCALES.length === scaleIdx) return;
-  scaleIdx = i % SCALES.length;
-  $('scaleBtn').textContent = 'Scale: ' + SCALES[scaleIdx].name;
-  buildNotes();
-  for (const st of Object.values(hands)) { if (st.down) { st.down = false; st.voice?.off(); } }
+$('soundBtn').onclick = () => setSound(soundMode + 1);   // Room = by where you stand, or fix one instrument
+function setLook(i) {
+  lookIdx = (i + LOOKS.length) % LOOKS.length;
+  $('lookBtn').textContent = 'Look: ' + LOOKS[lookIdx].name;
+  document.body.classList.toggle('dark', LOOKS[lookIdx].liquid && role !== 'cam');
 }
-// on the phone these buttons also drive every connected screen
-$('soundBtn').onclick = () => { setSound(soundIdx + 1); sendConfig(); };
-$('scaleBtn').onclick = () => { setScale(scaleIdx + 1); sendConfig(); };
+$('lookBtn').onclick = () => setLook(lookIdx + 1);
+setLook(lookIdx);
 $('statsBtn').onclick = () => {
   showStats = !showStats;
   $('statsBtn').textContent = 'Stats: ' + (showStats ? 'on' : 'off');
   hud.classList.toggle('hidden', !showStats);
 };
 
-// tap the screen = play directly (touch-latency baseline)
+function setDebug(on) { debugOn = on; $('debugBtn').textContent = 'Debug: ' + (on ? 'on' : 'off'); }
+$('debugBtn').onclick = () => setDebug(!debugOn);
+setDebug(debugOn);
+addEventListener('keydown', e => { if (!e.repeat && e.key.toLowerCase() === CFG.debug.key) setDebug(!debugOn); });
+
+// Keys stand in for the body when testing without a camera: K = kick, hold C = crouch (release = stand up),
+// L = record a loop.
+let keyCrouch = false;
+addEventListener('keydown', e => {
+  if (e.repeat || !ctx) return;
+  const key = e.key.toLowerCase();
+  if (key === 'k') playKick();
+  if (key === 'l') startLoop();
+  if (key === 'c') { keyCrouch = true; crouchStart(); setCrouch(0.6); }
+});
+addEventListener('keyup', e => { if (e.key.toLowerCase() === 'c' && keyCrouch) { keyCrouch = false; crouchEnd(); } });
+
+// Touch / mouse on the computer plays the right arm without a camera: up/down = height, moving = loudness,
+// left/right = where you'd stand across the room (the chords). Handy for testing and as a latency baseline.
+// Keep a held finger ours: without this the browser's long-press menu or its own gestures take the touch
+// over after a second or two and cancel it.
+for (const ev of ['touchstart', 'touchmove']) ui.addEventListener(ev, e => e.preventDefault(), { passive: false });
+addEventListener('contextmenu', e => e.preventDefault());
+function steerTap(e, speed) {
+  const a = arms.Right;
+  tap.lat = clamp01(e.clientX / W);
+  a.pitch = 1 - clamp01((e.clientY / H - TOP) / (BOTTOM - TOP));
+  a.target = Math.max(0.35, clamp01((speed - MOVE_MIN) / MOVE_FULL));   // touching = at least a soft note
+  applyArm('Right', performance.now());
+}
 ui.addEventListener('pointerdown', e => {
-  if (!tapVoice) return;
+  if (!voices.Right) return;
   if (ctx.state !== 'running') ctx.resume(); // browsers can suspend audio; any tap brings it back
-  tap.down = true; tap.idx = noteIndexAt(e.clientY / H, null);
-  tapVoice.on(notes[tap.idx]);
+  Object.assign(tap, { down: true, x: e.clientX, y: e.clientY, t: performance.now() });
+  steerTap(e, 0);
   ripple(e.clientX, e.clientY);
 });
 ui.addEventListener('pointermove', e => {
   if (!tap.down) return;
-  const idx = noteIndexAt(e.clientY / H, tap.idx);
-  if (idx !== tap.idx) { tap.idx = idx; tapVoice.move(notes[idx]); ripple(e.clientX, e.clientY, 0.6); }
+  const now = performance.now(), dt = Math.max(0.005, (now - tap.t) / 1000);
+  const speed = Math.hypot(e.clientX - tap.x, e.clientY - tap.y) / dt / (0.25 * H);   // ≈ torso lengths per second
+  Object.assign(tap, { x: e.clientX, y: e.clientY, t: now });
+  steerTap(e, speed);
 });
 for (const ev of ['pointerup', 'pointercancel', 'pointerleave'])
-  ui.addEventListener(ev, () => { if (tap.down) { tap.down = false; tapVoice.off(); } });
+  ui.addEventListener(ev, () => { if (tap.down) { tap.down = false; arms.Right.target = 0; } });
 
 try { initGL(); } catch (e) { console.error(e); $('msg').textContent = 'Graphics error: ' + e.message; }
 resize();
