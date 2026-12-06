@@ -2,6 +2,14 @@
 // Distances are in torso lengths (shoulder line to hip line), so they don't change with distance to the phone.
 // Heights run 0 (arm hanging) … ~0.5 (shoulder height) … 1 (straight up).
 export const CONFIG = {
+  // ---- several people in the room ----
+  people: {
+    on: true,          // false = follow one person only, as before
+    max: 4,            // most players at once (each has their own voices and instrument)
+    confirmFrames: 3,  // a new person must be seen this many frames in a row before they can play
+    goneMs: 1500,      // someone not seen for this long has left
+    matchDist: 1.5,    // how far (in their torso lengths) someone may move between two frames and stay the same player
+  },
   // ---- how the phone reaches the screen ----
   net: {
     // Off: the devices use the direct link only. true (or &relay=1 on BOTH links) also sends every frame through

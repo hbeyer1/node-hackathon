@@ -272,7 +272,7 @@ let lookIdx = Math.max(0, LOOKS.findIndex(l => l.name.toLowerCase() === (new URL
 const SOUND_MODES = ['Room', ...ZONES.map(z => z.name)];   // 'Room' = by where you stand; the others fix one
 let soundMode = 0, showStats = true;
 // The left hand's height picks the instrument: 4 bands, low to high. band.w glides to the chosen one.
-const band = { idx: 0, w: ZONES.map((_, i) => +(i === 0)) };
+const mkBand = () => ({ idx: 0, w: ZONES.map((_, i) => +(i === 0)) });
 function pickBand(h) {   // a border only counts once the hand is past it by the dead zone, so it can't flicker
   const e = CFG.bands.edges, dz = CFG.bands.deadZone;
   let i = band.idx;
@@ -373,7 +373,8 @@ function crouchEnd(hit = true) {
 function setCrouch(depth) {   // 0 standing … 1 fully down
   body.depth = depth;
   if (!ctx) return;
-  const amt = body.crouched ? clamp01(depth / 0.6) : 0, t = ctx.currentTime;
+  // the sound follows whoever is deepest in a crouch
+  const amt = Math.max(...players.map(p => p.body.crouched ? clamp01(p.body.depth / 0.6) : 0)), t = ctx.currentTime;
   dropFilter.frequency.setTargetAtTime(18000 * Math.pow(CFG.crouch.filterHz / 18000, amt), t, 0.08);
   rumble.gain.setTargetAtTime(CFG.crouch.rumble * amt, t, 0.15);
 }
@@ -508,18 +509,18 @@ class ArmVoice {
     h.srcs[0].onended = () => { h.filter.disconnect(); this.lfo.disconnect(h.depth); };
   }
 }
-const voices = {};   // 'Right' / 'Left' → ArmVoice, on the device that plays the sound
+// every player has voices: { Right, Left } → ArmVoice, on the device that plays the sound (see players)
 
 // ---------- loops ----------
 // Both hands together starts a recording of what the right arm plays (height, loudness, instrument) for
 // CFG.loop.beats beats. It then repeats on a voice of its own, following the chords as they change.
 // More than CFG.loop.maxLayers loops: the oldest fades out.
-const loops = { rec: null, layers: [], together: false, togetherAt: 0, armed: false, cleared: false, n: 0 };
+const loops = { rec: null, layers: [], n: 0 };   // one recording at a time, of the player who started it; the layers are shared
 const blip = (f0, f1, gain = 0.22, len = 0.16) => { if (ctx) boom(ctx.currentTime, f0, f1, len / 2, gain, len); };
 const loopMs = () => CFG.loop.beats * BEAT_MS;
 function startLoop(now = performance.now()) {
   if (loops.rec || !ctx) return;
-  loops.rec = { t0: now, frames: [], beat: 0 };
+  loops.rec = { t0: now, frames: [], beat: 0, who: cur };
   blip(660, 990);                                                // rising: recording
   ripple(W / 2, H / 2, 1.2);
 }
@@ -581,23 +582,20 @@ class OneEuro {
 }
 
 const cams = {};   // phone name → its latest view: { pose: { kp, vw, vh, fov }, seen, fps, inf, age }
-const person = { armsAt: 0, steer: 'room', present: false, z: LEN / 8, y: WID / 2, seenAt: 0, primary: null, fig: null,
-                 fz: new OneEuro(0.6, 0.4), fy: new OneEuro(0.6, 0.4) };
+const mkPerson = () => ({ armsAt: 0, steer: 'room', present: false, z: LEN / 8, y: WID / 2, seenAt: 0, primary: null, fig: null,
+                           fz: new OneEuro(0.6, 0.4), fy: new OneEuro(0.6, 0.4) });
 const mkArm = () => ({ pitch: 0.4, level: 0, target: 0, motion: 0, side: 0.5, t: 0, px: null, py: null, pt: 0,
                        fx: new OneEuro(...CFG.smooth.arm), fy: new OneEuro(...CFG.smooth.arm), fh: new OneEuro(...CFG.smooth.arm) });
-const arms = { Right: mkArm(), Left: mkArm() };
 const tap = { down: false, lat: 0.5, x: 0, y: 0, t: 0 };
 const amb = { on: false, z: null, y: 0, speed: 0, walk: 0, rip: 0 };   // walking around with still arms
 const mkLeg = () => ({ joint: -1, x: 0, y: 0, rx: 0, ry: 0, pt: 0, speed: 0, fx: new OneEuro(3, 1), fy: new OneEuro(3, 1) });
-const legs = { Right: mkLeg(), Left: mkLeg() };
-const body = { kickAt: -1e9, hitAt: -1e9, crouchAt: 0, crouched: false, depth: 0, stand: 0, reach: 0, kickOut: false, outAt: 0,
-               baseY: null, torsoRef: 0, pt: 0, fl: new OneEuro(1.5, 0.3) };
+const mkBody = () => ({ kickAt: -1e9, hitAt: -1e9, crouchAt: 0, crouched: false, depth: 0, stand: 0, reach: 0, kickOut: false, outAt: 0,
+               baseY: null, torsoRef: 0, pt: 0, fl: new OneEuro(1.5, 0.3) });
 // The body's own frame (hips, shoulders, torso length) and the figure on screen are smoothed too: every arm
 // and leg measure is taken against them, so their jitter would show up in all of them.
 const E = a => new OneEuro(...a);
-const frame0 = { hx: E(CFG.smooth.body), hy: E(CFG.smooth.body), sx: E(CFG.smooth.body), sy: E(CFG.smooth.body), t: E(CFG.smooth.torso), T: 0 };
-const figF = KP.map(() => ({ x: E(CFG.smooth.figure), y: E(CFG.smooth.figure), px: 0, py: 0 }));
-const seenAt = KP.map(() => -1e9);
+const mkFrame = () => ({ hx: E(CFG.smooth.body), hy: E(CFG.smooth.body), sx: E(CFG.smooth.body), sy: E(CFG.smooth.body), t: E(CFG.smooth.torso), T: 0 });
+const mkFigF = () => KP.map(() => ({ x: E(CFG.smooth.figure), y: E(CFG.smooth.figure), px: 0, py: 0 }));
 // A joint counts as seen above SEEN, and for a short while after at half that, so it doesn't flicker in and out.
 function seen(k, i, now, min = SEEN) {
   if (k[i].v >= min) { seenAt[i] = now; return true; }
@@ -609,26 +607,85 @@ function resetBody() {
   for (const f of figF) { f.x.reset(); f.y.reset(); }
   for (const l of Object.values(legs)) l.joint = -1;
 }
+
+// ---------- players: everyone in the room plays ----------
+// A player is one tracked person with everything that belongs to them: where they stand, their arms and legs,
+// their smoothing, their two voices and their own instrument band. players[0] always exists: it is also the
+// one played by touch and keys, and the one the readouts show.
+// The functions below (readArms, readLegs, applyArm, …) work on "the current player": use(p) points the
+// names person, arms, legs, body, … at p. Every pass over the players ends with use(players[0]), so the
+// drawing and readout code always sees the first player under those names.
+const mkPlayer = () => ({ person: mkPerson(), arms: { Right: mkArm(), Left: mkArm() }, legs: { Right: mkLeg(), Left: mkLeg() },
+  body: mkBody(), frame0: mkFrame(), figF: mkFigF(), seenAt: KP.map(() => -1e9), voices: {}, band: mkBand(),
+  gest: { together: false, togetherAt: 0, armed: false, cleared: false },          // the hands-together gesture
+  figPx: KP.map(() => ({ x: 0, y: 0, v: 0 })), vis: 0,                                // the figure's joints on screen
+  pose: null, poseAt: -1e9, c: null, T: 1 });                                        // latest sighting: where in the picture, how big
+const players = [mkPlayer()], cands = [];
+let cur, person, arms, legs, body, frame0, figF, seenAt, voices, band, gest, figPx, primaryCam = null;
+function use(p) { cur = p; ({ person, arms, legs, body, frame0, figF, seenAt, voices, band, gest, figPx } = p); }
+use(players[0]);
+function giveVoices(p) { if (ctx && !p.voices.Right) { p.voices.Right = new ArmVoice('Right'); p.voices.Left = new ArmVoice('Left'); } }
+function dropPlayer(i) {
+  const p = players[i];
+  use(p); if (body.crouched) crouchEnd(false);
+  p.voices.Right?.dispose(); p.voices.Left?.dispose();
+  players.splice(i, 1); use(players[0]);
+}
+window.music = { amb, loops, harmony, cams, players, CFG, zoneWeights, CHORDS, chordPcs,   // for tests and the console
+  get body() { return players[0].body; }, get legs() { return players[0].legs; }, get person() { return players[0].person; },
+  get arms() { return players[0].arms; }, get voices() { return players[0].voices; }, get band() { return players[0].band; } };
+
+// Match the people a phone sees to the players, by where they are in the picture. Someone new becomes a
+// player after a few frames in a row (the model now and then sees half a person as a second one).
+function sighting(pose) {
+  const k = pose.kp, sh = mid(k[L_SH], k[R_SH]), hip = mid(k[L_HIP], k[R_HIP]);
+  return { pose, c: mid(sh, hip), T: Math.max(dist(sh, hip), 8), solid: Math.min(k[L_SH].v, k[R_SH].v, k[L_HIP].v, k[R_HIP].v) >= SEEN };
+}
+function assign(poses, now) {
+  const P = CFG.people, seenList = poses.map(sighting), live = players.filter(p => p.c && now - p.poseAt < P.goneMs);
+  const take = (p, q) => Object.assign(p, { pose: q.pose, poseAt: now, c: q.c, T: q.T });
+  const pairs = [];
+  for (const p of live) for (const q of seenList) { const d = dist(p.c, q.c) / Math.max(p.T, q.T); if (d < P.matchDist) pairs.push({ p, q, d }); }
+  pairs.sort((a, b) => a.d - b.d);
+  const doneP = new Set(), doneQ = new Set();
+  for (const { p, q } of pairs) if (!doneP.has(p) && !doneQ.has(q)) { doneP.add(p); doneQ.add(q); take(p, q); }
+  let first = !live.length;
+  for (const q of seenList) {
+    if (doneQ.has(q)) continue;
+    if (first) { first = false; take(players[0], q); live.push(players[0]); continue; }   // nobody is followed: at once
+    if (!q.solid || live.some(p => dist(p.c, q.c) < 0.8 * Math.max(p.T, q.T))) continue;       // a partial second sighting of a player
+    let cd = cands.find(x => dist(x.c, q.c) / q.T < P.matchDist);
+    if (!cd) cands.push(cd = { n: 0 });
+    Object.assign(cd, { c: q.c, at: now, n: cd.n + 1 });
+    if (cd.n >= P.confirmFrames && players.length < P.max) {
+      cands.splice(cands.indexOf(cd), 1);
+      const p = mkPlayer(); players.push(p); giveVoices(p); take(p, q); live.push(p);
+    }
+  }
+  for (let i = cands.length - 1; i >= 0; i--) if (now - cands[i].at > 600) cands.splice(i, 1);
+}
 let lastTrack = 0;
-window.music = { amb, loops, body, legs, harmony, person, arms, cams, voices, band, CFG, zoneWeights, CHORDS, chordPcs }; // for tests and the console
 
 // A phone's frame arrives (or the local camera's, in solo mode).
 // msg: { vw, vh, fov, l: [x, y, visibility] × 13 in 0..1 image coordinates, or null when nobody is seen }
 function onSkeleton(name, msg) {
-  const now = performance.now(), c = cams[name] ||= { name, seen: 0, pose: null };
+  const now = performance.now(), c = cams[name] ||= { name, seen: 0, pose: null, poses: [] };
   Object.assign(c, { fps: msg.fps, inf: msg.inf, age: msg.age });
-  if (msg.l) {
+  // msg.p: everyone the phone sees (the one it follows first); msg.l: just that one (older phone pages)
+  c.poses = (msg.p || (msg.l ? [msg.l] : [])).map(l => {
     const kp = [];
-    for (let i = 0; i < KP.length; i++) kp.push({ x: msg.l[i * 3] * msg.vw, y: msg.l[i * 3 + 1] * msg.vh, v: msg.l[i * 3 + 2] });
-    c.pose = { kp, vw: msg.vw, vh: msg.vh, fov: msg.fov || FOV }; c.seen = now;
-  } else c.pose = null;
+    for (let i = 0; i < KP.length; i++) kp.push({ x: l[i * 3] * msg.vw, y: l[i * 3 + 1] * msg.vh, v: l[i * 3 + 2] });
+    return { kp, vw: msg.vw, vh: msg.vh, fov: msg.fov || FOV };
+  });
+  c.pose = c.poses[0] || null;
+  if (c.pose) c.seen = now;
   track(now, name);
 }
 
 // What one phone says about where the person is: the direction (bearing, radians, + = to the phone's right)
 // and the apparent torso length (in units of the focal length, so ∝ 1 / distance).
-function camObs(c) {
-  const { kp: k, vw, vh, fov } = c.pose;
+function camObs(c, pose = c.pose) {
+  const { kp: k, vw, vh, fov } = pose;
   if (Math.min(k[L_SH].v, k[R_SH].v) < SEEN) return null;
   const f = (Math.max(vw, vh) / 2) / Math.tan(fov * Math.PI / 360);
   const sh = mid(k[L_SH], k[R_SH]), hip = mid(k[L_HIP], k[R_HIP]), hipsOk = Math.min(k[L_HIP].v, k[R_HIP].v) > SEEN;
@@ -673,34 +730,52 @@ function locate(obs) {
 function track(now, from) {
   lastTrack = now;
   const fresh = Object.values(cams).filter(c => c.pose && now - c.seen < freshFor(c));
-  const obs = fresh.map(camObs).filter(Boolean);
-  if (obs.length) {
-    const p = locate(obs), ts = now / 1000;
-    person.z = person.fz.filter(p.z, ts); person.y = person.fy.filter(p.y, ts);
-    person.present = true; person.seenAt = now;
-  } else if (person.present && now - person.seenAt > Math.max(FRESH_MS, ...Object.values(cams).map(freshFor))) {
-    person.present = false; person.fz.reset(); person.fy.reset();
-  }
   // the phone that sees the arms best, a little sticky so it doesn't flip back and forth
   let best = null, bestScore = -1;
   for (const c of fresh) {
-    const k = c.pose.kp, s = (k[L_WR].v + k[R_WR].v + k[L_EL].v + k[R_EL].v) / 4 + (c.name === person.primary ? 0.15 : 0);
+    const k = c.pose.kp, s = (k[L_WR].v + k[R_WR].v + k[L_EL].v + k[R_EL].v) / 4 + (c.name === primaryCam ? 0.15 : 0);
     if (s > bestScore) { best = c; bestScore = s; }
   }
-  if ((best?.name ?? null) !== person.primary) {
-    person.primary = best?.name ?? null;
-    for (const a of Object.values(arms)) { a.px = null; a.fx.reset(); a.fy.reset(); a.fh.reset(); }
-    resetBody();
+  if ((best?.name ?? null) !== primaryCam) {   // another phone's picture: everyone is matched and measured afresh
+    primaryCam = best?.name ?? null; cands.length = 0;
+    for (const p of players) {
+      use(p); p.c = null;
+      for (const a of Object.values(arms)) { a.px = null; a.fx.reset(); a.fy.reset(); a.fh.reset(); }
+      resetBody();
+    }
   }
-  if (!best) { arms.Left.target = 0; if (!tap.down) arms.Right.target = 0; if (body.crouched && !keyCrouch) crouchEnd(false); }
-  else if (from === best.name) readArms(best, now);
-  applyArm('Right', now); applyArm('Left', now);
+  if (best && from === best.name) assign(CFG.people.on ? best.poses.slice(0, CFG.people.max) : best.poses.slice(0, 1), now);
+  // with one person in every picture, a second phone helps to place them; with several, each phone's people
+  // can't be told apart across phones, so everyone is placed from the one phone
+  const alone = !fresh.some(c => c.poses.length > 1), gone = Math.max(FRESH_MS, ...Object.values(cams).map(freshFor));
+  for (const p of players) {
+    use(p);
+    person.primary = primaryCam;
+    const lead = p === players[0], here = !!best && !!p.pose && now - p.poseAt < freshFor(best), obs = [];
+    if (here) obs.push(camObs(best, p.pose));
+    if (alone && lead) for (const c of fresh) if (c !== best) obs.push(camObs(c));
+    const ok = obs.filter(Boolean);
+    if (ok.length) {
+      const q = locate(ok), ts = now / 1000;
+      person.z = person.fz.filter(q.z, ts); person.y = person.fy.filter(q.y, ts);
+      person.present = true; person.seenAt = now;
+    } else if (person.present && now - person.seenAt > gone) {
+      person.present = false; person.fz.reset(); person.fy.reset();
+    }
+    if (!here) { arms.Left.target = 0; if (!(lead && tap.down)) arms.Right.target = 0; if (body.crouched && !(lead && keyCrouch)) crouchEnd(false); }
+    else if (from === best.name && p.poseAt === now) readArms(p.pose, best.name, now);
+    applyArm('Right', now); applyArm('Left', now);
+  }
+  // someone who left makes room (the last player stays, silent, for touch and keys)
+  for (let i = players.length - 1; i >= 0 && players.length > 1; i--)
+    if (now - players[i].poseAt > CFG.people.goneMs && !(i === 0 && tap.down)) dropPlayer(i);
+  use(players[0]);
 }
 
 // Arm height → note, arm speed → loudness. Both are measured against the body (in torso lengths from the
 // hips), so they don't change with distance to the phone, and walking around doesn't count as moving.
-function readArms(c, now) {
-  const k = c.pose.kp, ts = now / 1000, mirror = c.name === 'front' ? -1 : 1, F = frame0;
+function readArms(pose, camName, now) {
+  const k = pose.kp, ts = now / 1000, mirror = camName === 'front' ? -1 : 1, F = frame0, lead = cur === players[0];
   const shRaw = mid(k[L_SH], k[R_SH]), hipRaw = mid(k[L_HIP], k[R_HIP]);
   const S = F.T || Math.max(dist(shRaw, hipRaw), 1);          // filter in body-sized units, whatever the distance
   const hip = { x: F.hx.filter(hipRaw.x / S, ts) * S, y: F.hy.filter(hipRaw.y / S, ts) * S };
@@ -716,13 +791,13 @@ function readArms(c, now) {
   // While they are close the instrument stays as it is.
   const L = CFG.loop, bothSeen = seen(k, L_WR, now) && seen(k, R_WR, now), gap = bothSeen ? dist(k[L_WR], k[R_WR]) / torso : 9;
   const tog = gap < L.together;
-  if (tog && !loops.together) { loops.togetherAt = now; loops.cleared = false; }
-  loops.armed = tog && !loops.cleared && now - loops.togetherAt >= L.holdMs;
-  if (tog && !loops.cleared && now - loops.togetherAt >= L.clearMs) { loops.cleared = true; clearLoops(); }
-  if (!tog && loops.together && !loops.cleared && now - loops.togetherAt >= L.holdMs) startLoop(now);
-  loops.together = tog;
+  if (tog && !gest.together) { gest.togetherAt = now; gest.cleared = false; }
+  gest.armed = tog && !gest.cleared && now - gest.togetherAt >= L.holdMs;
+  if (tog && !gest.cleared && now - gest.togetherAt >= L.clearMs) { gest.cleared = true; clearLoops(); }
+  if (!tog && gest.together && !gest.cleared && now - gest.togetherAt >= L.holdMs) startLoop(now);
+  gest.together = tog;
   for (const [name, wi] of [['Right', R_WR], ['Left', L_WR]]) {
-    if (name === 'Right' && tap.down) continue;                 // touch is playing the right arm
+    if (name === 'Right' && tap.down && lead) continue;         // touch is playing the first player's right arm
     const a = arms[name], w = k[wi];
     if (!seen(k, wi, now)) { a.target = a.motion = 0; a.px = null; continue; }
     // ≈ -0.1 with the arm hanging, 1 at shoulder height, ≈ 2 straight up
@@ -750,7 +825,7 @@ function readArms(c, now) {
 function readLegs(k, hip, sh, torso, ts, now) {
   const C = CFG.crouch, K = CFG.kick, dt = body.pt ? Math.min(0.3, ts - body.pt) : 0;
   body.pt = ts;
-  if (!keyCrouch) {
+  if (!(keyCrouch && cur === players[0])) {
     if (body.baseY == null) { body.baseY = sh.y; body.torsoRef = torso; }
     if (!body.crouched) {   // standing height: follows up at once, down slowly (walking away must not look like a crouch)
       body.baseY += (sh.y - body.baseY) * (1 - Math.exp(-dt / (sh.y < body.baseY ? 0.25 : C.baseS)));
@@ -802,7 +877,7 @@ function applyArm(name, now) {
   a.t = now;
   a.level += (a.target - a.level) * (1 - Math.exp(-dt / (a.target > a.level ? CFG.smooth.attackS : CFG.smooth.releaseS)));
   if (before < 0.3 && a.level >= 0.3 && person.fig) { const q = figPx[name === 'Right' ? R_WR : L_WR]; ripple(q.x, q.y, 0.7); }
-  if (name === 'Right' && loops.rec) loops.rec.frames.push({ t: now - loops.rec.t0, h: a.pitch, l: a.level, w: mixWeights().slice() });
+  if (name === 'Right' && loops.rec?.who === cur) loops.rec.frames.push({ t: now - loops.rec.t0, h: a.pitch, l: a.level, w: mixWeights().slice() });
   const lat = tap.down ? tap.lat : person.y / WID;
   voices[name]?.update(a.pitch, a.level, mixWeights(), Math.max(-1, Math.min(1, (lat * 2 - 1) * 0.6 + (name === 'Right' ? 0.2 : -0.2))));
 }
@@ -1099,7 +1174,6 @@ function hsl(h, s, l) { // -> [r,g,b] 0..1
 const colA = [0.19, 0.38, 1], colB = [0.5, 0.3, 1];
 const segBuf = new Float32Array(NSEG * 2 * 4), handBuf = new Float32Array(6), ripBuf = new Float32Array(16);
 const ripples = []; // {x, y, t0, amp} in shader coords
-const figPx = KP.map(() => ({ x: 0, y: 0, v: 0 }));   // the figure's joints on screen, smoothed
 let level = 0, bodyVis = 0;
 const toGL = (x, y) => { const m = Math.min(W, H); return [(x - W / 2) / m, -(y - H / 2) / m]; };
 // disturbances waiting to be added to the water: [x, y (0..1, y up), radius, strength]
@@ -1134,25 +1208,31 @@ function frame(now) {
   for (let i = 0; i < 3; i++) { colA[i] = lerp(colA[i], tgt[0][i], 0.08); colB[i] = lerp(colB[i], tgt[1][i], 0.08); }
 
   // the person's body pushes out of the orb, a little to the side they stand on
-  bodyVis = lerp(bodyVis, person.present && person.fig ? 1 : 0, 0.1);
   const S = 0.15 * m;
-  if (person.fig) {
-    const cx = W * (0.5 + 0.2 * (person.y / WID * 2 - 1)), cy = H * 0.56;
-    person.fig.forEach((p, i) => { const q = figPx[i]; q.x = lerp(q.x, cx + p.x * S, 0.5); q.y = lerp(q.y, cy + p.y * S, 0.5); q.v = p.v; });
-  }
-  for (let i = 0; i < NSEG; i++) {
-    const sg = BODY_SEGS[i], o = i * 4;
-    if (!sg || Math.min(figPx[sg[0]].v, figPx[sg[1]].v) < SEEN) { segBuf.set([9, 9, 9, 9], o); continue; }
-    const pa = toGL(figPx[sg[0]].x, figPx[sg[0]].y), pb = toGL(figPx[sg[1]].x, figPx[sg[1]].y);
-    segBuf.set([pa[0], pa[1], pb[0], pb[1]], o);
-  }
-  segBuf.fill(9, NSEG * 4);   // the second figure slot stays empty
-  handBuf.set([1.3 * S / m, bodyVis, 0.6 + 0.8 * Math.max(arms.Right.level, arms.Left.level), 0.02, 0, 0]);
+  players.forEach((p, n) => {   // everyone's joints on screen; the shader draws the first two as figures
+    const pp = p.person, f = p.figPx;
+    p.vis = lerp(p.vis, pp.present && pp.fig ? 1 : 0, 0.1);
+    if (pp.fig) {
+      const cx = W * (0.5 + 0.2 * (pp.y / WID * 2 - 1)), cy = H * 0.56;
+      pp.fig.forEach((v, i) => { const q = f[i]; q.x = lerp(q.x, cx + v.x * S, 0.5); q.y = lerp(q.y, cy + v.y * S, 0.5); q.v = v.v; });
+    }
+    if (n > 1) return;
+    for (let i = 0; i < NSEG; i++) {
+      const sg = BODY_SEGS[i], o = (n * NSEG + i) * 4;
+      if (!sg || Math.min(f[sg[0]].v, f[sg[1]].v) < SEEN) { segBuf.set([9, 9, 9, 9], o); continue; }
+      const pa = toGL(f[sg[0]].x, f[sg[0]].y), pb = toGL(f[sg[1]].x, f[sg[1]].y);
+      segBuf.set([pa[0], pa[1], pb[0], pb[1]], o);
+    }
+    handBuf.set([1.3 * S / m, p.vis, 0.6 + 0.8 * Math.max(p.arms.Right.level, p.arms.Left.level)], n * 3);
+  });
+  if (players.length < 2) { segBuf.fill(9, NSEG * 4); handBuf.set([0.02, 0, 0], 3); }
+  bodyVis = players[0].vis;
   ripBuf.fill(0);
   ripples.forEach((r, i) => ripBuf.set([r.x, r.y, (now - r.t0) / 1000, r.amp], i * 4));
 
   const look = LOOKS[lookIdx];
   if (look.liquid) handBuf[0] = 0.8 * S / m;   // slimmer limbs read better as glass
+  if (players.length > 1) handBuf[3] = handBuf[0];
   // loudness history for the rings, sampled 12 times a second
   for (histAcc += Math.min(now - histLast, 500), histLast = now; histAcc >= 1000 / 12; histAcc -= 1000 / 12) {
     hist.copyWithin(1, 0); hist[0] = level;
@@ -1218,7 +1298,7 @@ function drawUI() {
     g.fillText(CHORDS[harmony.key].name, W / 2, 30);
     g.textAlign = 'start';
   }
-  if (loops.armed && !loops.rec) {   // hands are together: say what letting go / holding on does
+  if (players.some(p => p.gest.armed) && !loops.rec) {   // hands are together: say what letting go / holding on does
     g.textAlign = 'center'; g.font = '700 15px system-ui, sans-serif'; g.fillStyle = '#ffb020';
     g.fillText('Let go to record a loop · keep holding to clear all loops', W / 2, 54); g.textAlign = 'start';
   }
@@ -1239,14 +1319,14 @@ function drawUI() {
     });
     g.textAlign = 'start';
   }
-  if (person.fig && bodyVis > 0.5) [['Right', R_WR], ['Left', L_WR]].forEach(([k, wi]) => { // notes at the moving hands
-    const n = voices[k]?.mainNote(), q = figPx[wi];
-    if (arms[k].level < 0.12 || n == null) return;
+  players.forEach(p => { if (p.person.fig && p.vis > 0.5) [['Right', R_WR], ['Left', L_WR]].forEach(([k, wi]) => { // notes at the moving hands
+    const n = p.voices[k]?.mainNote(), q = p.figPx[wi];
+    if (p.arms[k].level < 0.12 || n == null) return;
     g.font = '600 22px system-ui, sans-serif'; g.fillStyle = 'rgba(255,255,255,.95)';
     g.shadowColor = 'rgba(0,0,40,.35)'; g.shadowBlur = 8;
     g.fillText(noteName(n), q.x + 20, q.y - 24);
     g.shadowBlur = 0;
-  });
+  }); });
   if (debugOn) drawDebug(dark);
   if (!showStats) return;
   g.font = '10px ui-monospace, Menlo, monospace';
@@ -1285,9 +1365,10 @@ function drawRoomMap() {
     g.fillStyle = live ? '#1a9e4b' : '#999';
     g.beginPath(); g.moveTo(px + c.ax * 10, py + c.ay * 10); g.lineTo(px - c.ay * 6, py + c.ax * 6); g.lineTo(px + c.ay * 6, py - c.ax * 6); g.fill();
   }
-  if (person.present) {
-    g.fillStyle = '#e5484d'; g.beginPath(); g.arc(x0 + person.z * s, y0 + person.y * s, 5, 0, Math.PI * 2); g.fill();
-  }
+  players.forEach((p, i) => {   // the first player red, the others orange
+    if (!p.person.present) return;
+    g.fillStyle = i ? '#f59e0b' : '#e5484d'; g.beginPath(); g.arc(x0 + p.person.z * s, y0 + p.person.y * s, 5, 0, Math.PI * 2); g.fill();
+  });
 }
 
 // Debug overlay (Debug button or the D key): the tracked joints, the left hand's band, and which gestures fire.
@@ -1295,7 +1376,7 @@ let debugOn = CFG.debug.on || Q.get('debug') === '1';
 const JOINTS = ['nose', 'Lsh', 'Rsh', 'Lel', 'Rel', 'Lwr', 'Rwr', 'Lhip', 'Rhip', 'Lkn', 'Rkn', 'Lan', 'Ran'];
 function drawDebug() {
   const now = performance.now(), w = 236, x0 = W - w - 10, y0 = 10, bh = 190;
-  g.fillStyle = 'rgba(0,0,0,.78)'; g.fillRect(x0, y0, w, bh + 172);
+  g.fillStyle = 'rgba(0,0,0,.78)'; g.fillRect(x0, y0, w, bh + 189);
   g.font = '9px ui-monospace, Menlo, monospace'; g.textAlign = 'start'; g.lineWidth = 1.5;
   // the tracked joints, drawn against the body (torso = 44 px): green = seen, red = guessed
   const T = 44, cx = x0 + 82, cy = y0 + 104, f = person.present && person.fig;
@@ -1322,10 +1403,11 @@ function drawDebug() {
   // gestures: a lit dot = firing right now
   const pct = v => (v * 100).toFixed(0) + '%', n = voices.Right?.mainNote();
   const rows = [
+    [players.length > 1, 'people', `${players.filter(p => p.person.present).length} tracked (this shows the first)`],
     [arms.Right.level > 0.05, 'right arm plays', (n != null ? noteName(n) + ' · ' : '') + 'move ' + pct(arms.Right.motion)],
     [arms.Left.motion > CFG.ambient.armActive, 'left hand: band', ZONES[band.idx].name + (soundMode ? ' (button fixes sound)' : '')],
     [person.steer === 'hand', 'harmony from hand', person.steer === 'hand' ? 'out ' + pct(arms.Right.side) : 'room steers'],
-    [loops.together, 'hands together', loops.cleared ? 'cleared' : loops.armed ? 'let go = record' : ''],
+    [gest.together, 'hands together', gest.cleared ? 'cleared' : gest.armed ? 'let go = record' : ''],
     [!!loops.rec, 'recording loop', `${loops.layers.filter(l => l.fadeAt == null).length}/${CFG.loop.maxLayers} loops`],
     [now - body.kickAt < 250, 'kick', `reach ${body.reach.toFixed(2)} of ${CFG.kick.reach}`],
     [body.crouched, 'crouch', `${pct(body.depth)} of ${pct(CFG.crouch.down)}`],
@@ -1345,14 +1427,16 @@ let local = null;
 function drawCamOverlay() {
   if (!local?.l || !video.videoWidth) return;
   const vw = video.videoWidth, vh = video.videoHeight, sc = Math.min(W / vw, H / vh), ox = (W - vw * sc) / 2, oy = (H - vh * sc) / 2;
-  const P = i => ({ x: ox + local.l[i * 3] * vw * sc, y: oy + local.l[i * 3 + 1] * vh * sc, v: local.l[i * 3 + 2] });
-  g.lineWidth = 5; g.lineCap = 'round'; g.strokeStyle = 'rgba(80,200,255,.9)';
-  for (const [a, b] of BODY_SEGS) {
-    const pa = P(a), pb = P(b);
-    if (a === b || Math.min(pa.v, pb.v) < SEEN) continue;
-    g.beginPath(); g.moveTo(pa.x, pa.y); g.lineTo(pb.x, pb.y); g.stroke();
-  }
-  for (const i of [L_WR, R_WR]) { const p = P(i); g.fillStyle = '#ffd24d'; g.beginPath(); g.arc(p.x, p.y, 9, 0, Math.PI * 2); g.fill(); }
+  (local.p || [local.l]).forEach((l, n) => {   // the person it follows in blue, anyone else in green
+    const P = i => ({ x: ox + l[i * 3] * vw * sc, y: oy + l[i * 3 + 1] * vh * sc, v: l[i * 3 + 2] });
+    g.lineWidth = 5; g.lineCap = 'round'; g.strokeStyle = n ? 'rgba(90,230,140,.9)' : 'rgba(80,200,255,.9)';
+    for (const [a, b] of BODY_SEGS) {
+      const pa = P(a), pb = P(b);
+      if (a === b || Math.min(pa.v, pb.v) < SEEN) continue;
+      g.beginPath(); g.moveTo(pa.x, pa.y); g.lineTo(pb.x, pb.y); g.stroke();
+    }
+    for (const i of [L_WR, R_WR]) { const q = P(i); g.fillStyle = '#ffd24d'; g.beginPath(); g.arc(q.x, q.y, 9, 0, Math.PI * 2); g.fill(); }
+  });
 }
 
 // ---------- conductor: picks the chords ----------
@@ -1366,15 +1450,19 @@ function conduct() {
   // harmony: the right hand steers it while the arms are in use; with still arms, where you stand does
   const dt = Math.min(0.2, (now - lastConduct) / 1000), glide = s => 1 - Math.exp(-dt / s);
   lastConduct = now;
-  person.steer = now - person.armsAt < CFG.ambient.idleMs ? 'hand' : 'room';
+  // several people: the average of the hands in use; nobody using their arms: the average of where they stand
+  const there = players.filter(p => p.person.present), avg = a => a.reduce((x, y) => x + y, 0) / a.length;
+  for (const p of players) p.person.steer = now - p.person.armsAt < CFG.ambient.idleMs ? 'hand' : 'room';
+  const hands = there.filter(p => p.person.steer === 'hand');
   if (tap.down) harmony.target = tap.lat;
-  else if (person.present) harmony.target = lerp(harmony.target, person.steer === 'hand' ? arms.Right.side : clamp01(person.y / WID), glide(CFG.harmony.smoothS));
+  else if (there.length) harmony.target = lerp(harmony.target, hands.length ? avg(hands.map(p => p.arms.Right.side))
+                                                                           : clamp01(avg(there.map(p => p.person.y)) / WID), glide(CFG.harmony.smoothS));
   else harmony.target = lerp(harmony.target, 0.1, 0.002);
   // ambient: walking around with still arms swells the pad, and how deep in the room you are sets its brightness
   const A = CFG.ambient, sp = person.present && amb.z != null && dt > 0 ? Math.hypot(person.z - amb.z, person.y - amb.y) / dt : 0;
   amb.z = person.present ? person.z : null; amb.y = person.y;
   amb.speed = lerp(amb.speed, Math.min(sp, 3), glide(0.5));
-  amb.on = person.present && person.steer === 'room' && !tap.down;
+  amb.on = person.present && !hands.length && !tap.down;
   amb.walk = amb.on ? clamp01((amb.speed - A.walkMin) / (A.walkFull - A.walkMin)) : 0;
   if (ctx) {
     padBus.gain.setTargetAtTime(0.6 + A.padBoost * amb.walk, ctx.currentTime, 0.4);
@@ -1383,7 +1471,7 @@ function conduct() {
   if (amb.walk > 0.2 && now - amb.rip > 600 && person.fig) { amb.rip = now; const q = mid(figPx[L_HIP], figPx[R_HIP]); ripple(q.x, q.y, 0.5 * amb.walk); }
   runLoops(now);
   const kb = glide(CFG.bands.blendS);                          // crossfade to the left hand's instrument
-  band.w = band.w.map((w, i) => w + ((i === band.idx) - w) * kb);
+  for (const p of players) p.band.w = p.band.w.map((w, i) => w + ((i === p.band.idx) - w) * kb);
   if (now < nextBeatAt) return;
   nextBeatAt = now - nextBeatAt < BEAT_MS ? nextBeatAt + BEAT_MS : now + BEAT_MS; // steady beats; restart after a stall
   beats++;
@@ -1395,7 +1483,8 @@ function conduct() {
   harmony.recent = [...harmony.recent, pick.k].slice(-4);
   harmony.key = pick.k; harmony.voicing = pick.v; harmony.bar++;
   if (ctx) playPad(pick.v);
-  applyArm('Right', now); applyArm('Left', now);        // held notes move to the nearest note that fits
+  for (const p of players) { use(p); applyArm('Right', now); applyArm('Left', now); }   // held notes move to the nearest note that fits
+  use(players[0]);
 }
 
 // ---------- networking (WebRTC data channels via PeerJS; no server of our own) ----------
@@ -1528,7 +1617,8 @@ function updateHud() {
     `${ctx ? (ctx.state === 'running' ? 'on' : 'BLOCKED – press any key') : 'off'} · level ${(level * 100).toFixed(0)}%\n`;
   const now = performance.now();
   const w = mixWeights(), mix = ZONES.map((z, i) => w[i] > 0.04 ? `${z.name} ${(w[i] * 100).toFixed(0)}%` : null).filter(Boolean).join(' / ');
-  const personLine = (person.present ? `person     z ${person.z.toFixed(1)} m · y ${person.y.toFixed(1)} m · arms from ${person.primary}\n`
+  const nPeople = players.filter(p => p.person.present).length;
+  const personLine = (person.present ? `person     z ${person.z.toFixed(1)} m · y ${person.y.toFixed(1)} m · arms from ${person.primary}${nPeople > 1 ? ` · ${nPeople} people` : ''}\n`
                                      : 'person     nobody seen\n') + `sound      ${mix}${soundMode ? ' (fixed)' : ''}\n`;
   const chordLine = `harmony    ${harmony.voicing ? CHORDS[harmony.key].name + ' · bar ' + harmony.bar : '–'} · steering ${(harmony.target * 100).toFixed(0)}% (${tap.down ? 'touch' : person.steer})\n` +
     `look       ${LOOKS[lookIdx].name} · water simulation ${simOK ? 'on' : 'not supported on this device'}\n`;
@@ -1570,7 +1660,7 @@ async function onFrame(now, meta) {
     try { poses = await detector.estimatePoses(video); } catch (e) { console.error(e); }
     const t1 = performance.now();
     const who = pickPerson(poses);
-    handleLocal(who);
+    handleLocal(who, poses);
     stat.infer = ema(stat.infer, t1 - t);
     if (meta?.captureTime) stat.age = ema(stat.age, t1 - meta.captureTime);
     stat.frames++;
@@ -1580,14 +1670,16 @@ async function onFrame(now, meta) {
   schedule();
 }
 // MoveNet pose → the compact message a phone sends (solo mode feeds it straight in).
-function poseMsg(pose, vw, vh) {
-  const k = pose && pose.score >= 0.2 ? pose.keypoints : null, r4 = v => Math.round(v * 1e4) / 1e4;
-  return { t: 'b', n: seq++, s: relay.id, vw, vh, fov: FOV,
-    l: k ? KP.flatMap(i => [r4(k[i].x / vw), r4(k[i].y / vh), Math.round(k[i].score * 100) / 100]) : null,
+function poseMsg(pose, vw, vh, all = []) {
+  const ok = q => q && q.score >= 0.2, r4 = v => Math.round(v * 1e4) / 1e4;
+  const enc = q => KP.flatMap(i => [r4(q.keypoints[i].x / vw), r4(q.keypoints[i].y / vh), Math.round(q.keypoints[i].score * 100) / 100]);
+  // l: the person this phone follows; p: everyone it sees, that one first (the screen matches them to players)
+  const list = ok(pose) ? [pose, ...all.filter(q => q !== pose && ok(q))].slice(0, CFG.people.max).map(enc) : [];
+  return { t: 'b', n: seq++, s: relay.id, vw, vh, fov: FOV, l: list[0] || null, p: list,
     fps: Math.round(stat.fps), inf: r4(stat.infer), age: stat.age == null ? null : Math.round(stat.age) };
 }
-function handleLocal(pose) {
-  local = poseMsg(pose, video.videoWidth, video.videoHeight);
+function handleLocal(pose, poses) {
+  local = poseMsg(pose, video.videoWidth, video.videoHeight, poses);
   if (role === 'cam') broadcast(local); else onSkeleton(CAM, local);
 }
 window.onSkeleton = onSkeleton;   // so tests can drive it with fake bodies
@@ -1711,7 +1803,7 @@ async function start(chosen, camName) {
       initAudio();
       // Never wait on this: without a tap or key press the browser may keep audio suspended (see unlockAudio).
       ctx.resume().catch(() => {});
-      voices.Right = new ArmVoice('Right'); voices.Left = new ArmVoice('Left');
+      players.forEach(giveVoices);
     }
     if (role === 'solo' || role === 'cam') {
       msg.textContent = 'Requesting camera…';

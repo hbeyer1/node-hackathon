@@ -33,6 +33,12 @@ the visual looks below. Links, relative to wherever the page is hosted:
 
 ## Playing
 
+**Several people can play at once** (up to 4, `people` in `config.js`). Each person the phone sees becomes a
+player with their own right-hand voice and their own instrument from their left hand. The chords are shared: they
+follow the average of the hands in use. Anyone can kick, crouch or record a loop; the loops are shared (4 in all).
+The screen draws the first two people as figures and shows everyone as a dot on the room map. With several people
+in view, everyone is placed from one phone (a second phone only helps while each sees a single person).
+
 Everything is measured against your own body (in torso lengths from the hips), so it works anywhere in the room.
 
 - **Right hand plays.** Its height picks the note (hanging low = low, straight up = high), snapped to the current
