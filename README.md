@@ -56,7 +56,7 @@ Everything is measured against your own body (in torso lengths from the hips), s
   plays a drum and sets a beat going: a kick drum on every beat, a bass note on the chord's root in
   between and a light hi-hat, for 8 bars after the last kick (`groove` in `config.js`). Clearing the loops stops it.
   A kick is one foot leaving its resting place while the other stays; a small one is enough.
-- **Crouch**: going down plays a falling sweep, muffles the sound and brings up a rumble. Standing back up hits and
+- The crouch is **off** for now (`crouch.on` in `config.js`). When on, **crouch**: going down plays a falling sweep, muffles the sound and brings up a rumble. Standing back up hits and
   opens the sound again. It is read from the shoulders dropping, so it works even when the legs are not seen.
 - **Ambient**: when the arms are still for a moment, the room takes over. Where you stand across the room (left
   wall calm, right wall darker) steers the chords, walking swells the pad, and the back of the room is brighter.

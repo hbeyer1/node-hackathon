@@ -382,6 +382,7 @@ function playKick(vel = 1) {
 }
 // going down: a falling sweep, the sound gets muffled and a rumble comes up (setCrouch keeps both in step)
 function crouchStart() {
+  if (!CFG.crouch.on) return;
   body.crouched = true; body.crouchAt = performance.now();
   if (!ctx) return;
   boom(ctx.currentTime, 520, 48, 0.9, CFG.crouch.fallGain * 0.5, 1.1, 'sawtooth').connect(reverbIn);
@@ -389,7 +390,7 @@ function crouchStart() {
 // standing back up: the hit, and everything opens again
 function crouchEnd(hit = true) {
   body.crouched = false; setCrouch(0);
-  if (!hit) return;
+  if (!hit || !CFG.crouch.on) return;
   body.hitAt = performance.now();
   ripple(W / 2, H / 2, 1.6);
   if (!ctx) return;
@@ -555,7 +556,7 @@ function clearLoops() {   // hands held together, or the X key
   loops.rec = null; groove.until = 0;                          // the beat stops too
   const now = performance.now();
   for (const L of loops.layers) if (L.fadeAt == null) L.fadeAt = now - (CFG.loop.fadeS - 0.6) * 1000;   // gone in 0.6 s
-  blip(520, 130, 0.3, 0.5);
+  if (CFG.loop.on || CFG.groove.on) blip(520, 130, 0.3, 0.5);   // nothing to clear, nothing to hear
 }
 function runLoops(now) {
   const len = loopMs(), r = loops.rec;
@@ -1452,7 +1453,7 @@ function drawDebug() {
     [!!loops.rec, 'recording loop', `${loops.layers.filter(l => l.fadeAt == null).length}/${CFG.loop.maxLayers} loops`],
     [now - body.kickAt < 250, 'kick', CFG.kick.on ? `reach ${body.reach.toFixed(2)} of ${CFG.kick.reach}` : 'off'],
     [now < groove.until, 'beat running', now < groove.until ? `${Math.ceil((groove.until - now) / BEAT_MS)} beats left` : 'kick to start'],
-    [body.crouched, 'crouch', `${pct(body.depth)} of ${pct(CFG.crouch.down)}`],
+    [body.crouched, 'crouch', CFG.crouch.on ? `${pct(body.depth)} of ${pct(CFG.crouch.down)}` : 'off'],
     [now - body.hitAt < 500, 'drop hit', ''],
     [amb.on, 'ambient walk', `${amb.speed.toFixed(1)} m/s · swell ${pct(amb.walk)}`],
   ];
@@ -1653,7 +1654,7 @@ function onHubData(name, d) {
 // ---------- latency stats ----------
 // Shown at the top of every readout: the page's version and config.js's. If they differ, or are older than
 // expected, the browser is still holding an old copy.
-const BUILD = 15, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
+const BUILD = 16, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
 const stat = { fps: 0, infer: 0, age: null, frames: 0, t0: performance.now(), delegate: '-', lens: LENS };
 const ema = (old, v, k = 0.1) => old ? old + (v - old) * k : v;
 function updateHud() {
