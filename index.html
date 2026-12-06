@@ -339,15 +339,42 @@ function noiseHit(t, gain, decay, type, freq, dest) {
   n.onended = () => gn.disconnect();
 }
 // a sine that falls from f0 to f1: short = kick drum, long = the hit of a drop
-function boom(t, f0, f1, fall, gain, decay, type = 'sine') {
+function boom(t, f0, f1, fall, gain, decay, type = 'sine', dest = sfx) {
   const o = ctx.createOscillator(), gn = ctx.createGain();
   o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + fall);
   gn.gain.setValueAtTime(gain, t); gn.gain.exponentialRampToValueAtTime(0.001, t + decay);
-  o.connect(gn); gn.connect(sfx); o.start(t); o.stop(t + decay + 0.05); o.onended = () => gn.disconnect();
+  o.connect(gn); gn.connect(dest); o.start(t); o.stop(t + decay + 0.05); o.onended = () => gn.disconnect();
   return gn;
+}
+// ---------- groove: a kick sets a beat going ----------
+// One kick starts a four-to-the-bar pattern on the conductor's beat: a kick drum on every beat, a bass note
+// on the chord's root in between, and a light hi-hat. It runs for CFG.groove.bars bars and fades over the
+// last one; every further kick starts that count again. It passes the crouch filter, so a crouch muffles it
+// and standing up brings it back with the hit.
+const groove = { until: 0, startAt: 0 };
+function startGroove(now = performance.now()) {
+  if (!CFG.groove.on) return;
+  if (now > groove.until) groove.startAt = now;
+  groove.until = now + CFG.groove.bars * 4 * BEAT_MS;
+}
+// Called on each beat of the conductor's clock, for the beat after it: the notes are placed ahead on the audio
+// clock, so the pattern stays steady however unevenly this function is called.
+function grooveBeat(now, nextBeatAt) {
+  const G = CFG.groove;
+  if (!ctx || nextBeatAt > groove.until) return;
+  const T = ctx.currentTime + (nextBeatAt - now) / 1000, half = BEAT_MS / 2000, at = t => Math.max(t, ctx.currentTime + 0.005);
+  const lvl = 0.35 + 0.65 * clamp01((groove.until - nextBeatAt) / (4 * BEAT_MS));   // the last bar fades
+  let root = harmony.voicing ? harmony.voicing.bass : KEY;
+  while (root > 47) root -= 12; while (root < 36) root += 12;
+  const f = midiHz(root);
+  if (nextBeatAt - groove.startAt > 200) boom(at(T), 150, 42, 0.12, G.kick * lvl, 0.38, 'sine', master);   // not on top of the kick that started it
+  boom(at(T - half), f, f * 0.99, 0.2, G.bass * lvl, 0.32, 'triangle', master);
+  noiseHit(at(T - half), G.hat * lvl, 0.05, 'highpass', 7000, master);
+  noiseHit(at(T), G.hat * 0.5 * lvl, 0.03, 'highpass', 7000, master);
 }
 function playKick(vel = 1) {
   body.kickAt = performance.now();
+  startGroove(body.kickAt);
   if (!ctx) return;
   const t = ctx.currentTime;
   boom(t, 165, 42, 0.13, CFG.kick.gain * vel, 0.4);
@@ -525,7 +552,7 @@ function startLoop(now = performance.now()) {
   ripple(W / 2, H / 2, 1.2);
 }
 function clearLoops() {   // hands held together, or the X key
-  loops.rec = null;
+  loops.rec = null; groove.until = 0;                          // the beat stops too
   const now = performance.now();
   for (const L of loops.layers) if (L.fadeAt == null) L.fadeAt = now - (CFG.loop.fadeS - 0.6) * 1000;   // gone in 0.6 s
   blip(520, 130, 0.3, 0.5);
@@ -1376,7 +1403,7 @@ let debugOn = CFG.debug.on || Q.get('debug') === '1';
 const JOINTS = ['nose', 'Lsh', 'Rsh', 'Lel', 'Rel', 'Lwr', 'Rwr', 'Lhip', 'Rhip', 'Lkn', 'Rkn', 'Lan', 'Ran'];
 function drawDebug() {
   const now = performance.now(), w = 236, x0 = W - w - 10, y0 = 10, bh = 190;
-  g.fillStyle = 'rgba(0,0,0,.78)'; g.fillRect(x0, y0, w, bh + 189);
+  g.fillStyle = 'rgba(0,0,0,.78)'; g.fillRect(x0, y0, w, bh + 206);
   g.font = '9px ui-monospace, Menlo, monospace'; g.textAlign = 'start'; g.lineWidth = 1.5;
   // the tracked joints, drawn against the body (torso = 44 px): green = seen, red = guessed
   const T = 44, cx = x0 + 82, cy = y0 + 104, f = person.present && person.fig;
@@ -1410,6 +1437,7 @@ function drawDebug() {
     [gest.together, 'hands together', gest.cleared ? 'cleared' : gest.armed ? 'let go = record' : ''],
     [!!loops.rec, 'recording loop', `${loops.layers.filter(l => l.fadeAt == null).length}/${CFG.loop.maxLayers} loops`],
     [now - body.kickAt < 250, 'kick', `reach ${body.reach.toFixed(2)} of ${CFG.kick.reach}`],
+    [now < groove.until, 'beat running', now < groove.until ? `${Math.ceil((groove.until - now) / BEAT_MS)} beats left` : 'kick to start'],
     [body.crouched, 'crouch', `${pct(body.depth)} of ${pct(CFG.crouch.down)}`],
     [now - body.hitAt < 500, 'drop hit', ''],
     [amb.on, 'ambient walk', `${amb.speed.toFixed(1)} m/s · swell ${pct(amb.walk)}`],
@@ -1476,7 +1504,7 @@ function conduct() {
   nextBeatAt = now - nextBeatAt < BEAT_MS ? nextBeatAt + BEAT_MS : now + BEAT_MS; // steady beats; restart after a stall
   beats++;
   const far = harmony.voicing && Math.abs(CHORDS[harmony.key].color - harmony.target) > FAR;
-  if (harmony.voicing && beats < 4 && !(far && beats >= MIN_BEATS)) return;
+  if (harmony.voicing && beats < 4 && !(far && beats >= MIN_BEATS)) { grooveBeat(now, nextBeatAt); return; }
   beats = 0;
   const pick = harmony.voicing ? nextChord(harmony.key, harmony.recent, harmony.target, harmony.voicing)
                                : { k: 'I', v: voiceChord(CHORDS.I, null) };      // the first bar: home
@@ -1485,6 +1513,7 @@ function conduct() {
   if (ctx) playPad(pick.v);
   for (const p of players) { use(p); applyArm('Right', now); applyArm('Left', now); }   // held notes move to the nearest note that fits
   use(players[0]);
+  grooveBeat(now, nextBeatAt);
 }
 
 // ---------- networking (WebRTC data channels via PeerJS; no server of our own) ----------

@@ -58,14 +58,22 @@ export const CONFIG = {
     blendS: 0.15,      // seconds to crossfade from one instrument to the next
     leftArmPlays: false,       // true = the left arm also plays its own lower voice, as before
   },
-  // ---- leg kick → drum ----
+  // ---- leg kick → drum, and it sets a beat going ----
   kick: {
-    reach: 0.4,        // how far one foot must leave its resting place, against the other foot (torso lengths)
-    speed: 1.0,        // …while moving at least this fast (torso lengths / s), so a slow shuffle doesn't count
+    reach: 0.22,       // how far one foot must leave its resting place, against the other foot (torso lengths)
+    speed: 0.7,        // …while moving at least this fast (torso lengths / s), so a slow shuffle doesn't count
     minScore: 0.15,    // leg joints count from this confidence (legs are often seen worse than arms)
     restS: 1.2,        // seconds for a new stance to become the resting place
     refractoryMs: 250, // shortest time between two kicks
     gain: 0.9,
+  },
+  // ---- the beat a kick starts: kick drum on every beat, bass on the chord's root in between, light hi-hat ----
+  groove: {
+    on: true,          // false = a kick is a single drum hit, as before
+    bars: 8,           // it runs this many bars (4 beats each) after the last kick, fading over the final bar
+    kick: 0.7,         // loudness of the kick drum
+    bass: 0.3,         // …of the bass
+    hat: 0.06,         // …of the hi-hat
   },
   // ---- crouch → drop ----
   crouch: {
