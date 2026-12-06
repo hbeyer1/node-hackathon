@@ -269,7 +269,8 @@ const LOOKS = [
   { name: 'Orb', liquid: false },
   // Line: the Sonic look (rings, white light, colour circle), with everyone tracked (up to six) drawn as a soft
   // white outline of their body, lying just under the rings.
-  { name: 'Line', liquid: true, hand: 0, wave: 0, bubble: 0, fill: 0, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, fade: 0.06, sil: true },
+  { name: 'Line', liquid: true, hand: 0, wave: 0, bubble: 0, fill: 0, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, fade: 0.06, sil: true, bend: 0.22 },         // the rings bend the outline
+  { name: 'Line still', liquid: true, hand: 0, wave: 0, bubble: 0, fill: 0, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, fade: 0.06, sil: true, bend: 0 },   // the outline stays put
 ];
 let lookIdx = Math.max(0, LOOKS.findIndex(l => l.name.toLowerCase() === (new URLSearchParams(location.search).get('look') || '').toLowerCase()));
 const SOUND_MODES = ['Room', ...ZONES.map(z => z.name)];   // 'Room' = by where you stand; the others fix one
@@ -1027,7 +1028,7 @@ uniform float uHist[32];        // recent loudness, newest first, 12 samples a s
 uniform vec3 uHP[2];            // each hand's pinch point and how strongly it radiates
 uniform vec4 uRip[4];           // one-off rings from notes: x, y, age, amplitude
 // the bodies as a small picture drawn by drawSil: red = where they are now, green = where they have been lately
-uniform sampler2D uSil; uniform vec2 uSilTexel; uniform float uSilOn;
+uniform sampler2D uSil; uniform vec2 uSilTexel; uniform float uSilOn, uSilBend;
 // soft blur: a few samples from a smaller copy of the picture (lod = how much smaller, so how blurred)
 vec2 silBlur(vec2 uv, float lod) {
   vec2 d = uSilTexel * exp2(lod) * 0.9;
@@ -1122,7 +1123,7 @@ void main() {
   }
   if (uSilOn > 0.) {
     // the bodies lie under the surface: looked up through the rings' slopes, so they ripple with them
-    vec2 suv = uv + g * 0.05 * m / uRes;          // only a slight wobble, so the outline stays readable
+    vec2 suv = uv + g * uSilBend * m / uRes;      // how far the rings bend the outline
     float lod = 0.9 + 0.4 * uLevel;
     vec2 a = silBlur(suv, lod);
     float sbody = smoothstep(0.12, 0.8, a.r);
@@ -1345,7 +1346,7 @@ const sk = SIL_PX / Math.max(W, H), sp0 = look.sil && players[0].sil;   // the s
       if (!look.prog) {
         gl.uniform4f(P.u('uLook'), look.hand, simOK ? look.wave : 0, look.bubble, look.fill);
         gl.uniform2f(P.u('uSonic'), look.orb || 0, look.refr || 0);
-        gl.uniform1i(P.u('uSil'), 1); gl.uniform1f(P.u('uSilOn'), silTexel ? 1 : 0); if (silTexel) gl.uniform2fv(P.u('uSilTexel'), silTexel);
+        gl.uniform1i(P.u('uSil'), 1); gl.uniform1f(P.u('uSilOn'), silTexel ? 1 : 0); gl.uniform1f(P.u('uSilBend'), look.bend || 0); if (silTexel) gl.uniform2fv(P.u('uSilTexel'), silTexel);
         gl.uniform1f(P.u('uRings'), look.rings || 0); gl.uniform1f(P.u('uBg'), look.bg || 0);
         gl.uniform1fv(P.u('uHist[0]'), hist); gl.uniform3fv(P.u('uHP[0]'), hpBuf); gl.uniform4fv(P.u('uRip[0]'), ripBuf);
       }
