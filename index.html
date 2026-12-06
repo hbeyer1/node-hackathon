@@ -281,7 +281,7 @@ function pickBand(h) {   // a border only counts once the hand is past it by the
 const mixWeights = () => soundMode ? ZONES.map((_, i) => +(i === soundMode - 1)) : band.w;
 
 // ---------- audio ----------
-let ctx, master, analyser, wave, delayIn, reverbIn, padBus, noiseBuf;
+let ctx, master, analyser, wave, delayIn, reverbIn, padBus, padTone, noiseBuf, dropFilter, sfx, rumble;
 function initAudio() {
   const AC = window.AudioContext || window.webkitAudioContext;
   ctx = new AC({ latencyHint: 'interactive' });
@@ -289,7 +289,10 @@ function initAudio() {
   const comp = ctx.createDynamicsCompressor();
   analyser = ctx.createAnalyser(); analyser.fftSize = 512;
   wave = new Uint8Array(analyser.fftSize);
-  master.connect(comp); comp.connect(analyser); analyser.connect(ctx.destination);
+  // everything musical passes the drop filter (a crouch closes it); drums and the drop itself go around it
+  dropFilter = ctx.createBiquadFilter(); dropFilter.type = 'lowpass'; dropFilter.frequency.value = 18000; dropFilter.Q.value = 0.9;
+  sfx = ctx.createGain();
+  master.connect(dropFilter); dropFilter.connect(comp); sfx.connect(comp); comp.connect(analyser); analyser.connect(ctx.destination);
 
   // long synthetic reverb tail
   const conv = ctx.createConvolver(), n = Math.floor(ctx.sampleRate * 4);
@@ -309,7 +312,7 @@ function initAudio() {
   delay.connect(dOut); dOut.connect(master); delay.connect(reverbIn);
 
   // the string pad that carries the harmony, soft and mostly in the reverb
-  const padTone = ctx.createBiquadFilter(), padSend = ctx.createGain();
+  const padSend = ctx.createGain(); padTone = ctx.createBiquadFilter();
   padTone.type = 'lowpass'; padTone.frequency.value = 1300; padTone.Q.value = 0.5;
   padBus = ctx.createGain(); padBus.gain.value = 0.6; padSend.gain.value = 0.6;
   padBus.connect(padTone); padTone.connect(master); padTone.connect(padSend); padSend.connect(reverbIn);
@@ -317,6 +320,60 @@ function initAudio() {
   noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate); // breath noise for the flute
   const nd = noiseBuf.getChannelData(0);
   for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+
+  // the low rumble under a crouch: filtered noise plus a sub tone, silent until someone crouches
+  rumble = ctx.createGain(); rumble.gain.value = 0; rumble.connect(sfx);
+  const rn = ctx.createBufferSource(), rf = ctx.createBiquadFilter(), ro = ctx.createOscillator(), rg = ctx.createGain();
+  rn.buffer = noiseBuf; rn.loop = true; rf.type = 'lowpass'; rf.frequency.value = 110; ro.frequency.value = 46; rg.gain.value = 0.5;
+  rn.connect(rf); rf.connect(rumble); ro.connect(rg); rg.connect(rumble); rn.start(); ro.start();
+}
+
+// ---------- drum kick and the crouch "drop" ----------
+function noiseHit(t, gain, decay, type, freq, dest) {
+  const n = ctx.createBufferSource(), f = ctx.createBiquadFilter(), gn = ctx.createGain();
+  n.buffer = noiseBuf; n.loop = true; f.type = type; f.frequency.value = freq;
+  gn.gain.setValueAtTime(gain, t); gn.gain.exponentialRampToValueAtTime(0.001, t + decay);
+  n.connect(f); f.connect(gn); gn.connect(dest); n.start(t, Math.random()); n.stop(t + decay + 0.05);
+  n.onended = () => gn.disconnect();
+}
+// a sine that falls from f0 to f1: short = kick drum, long = the hit of a drop
+function boom(t, f0, f1, fall, gain, decay, type = 'sine') {
+  const o = ctx.createOscillator(), gn = ctx.createGain();
+  o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + fall);
+  gn.gain.setValueAtTime(gain, t); gn.gain.exponentialRampToValueAtTime(0.001, t + decay);
+  o.connect(gn); gn.connect(sfx); o.start(t); o.stop(t + decay + 0.05); o.onended = () => gn.disconnect();
+  return gn;
+}
+function playKick(vel = 1) {
+  body.kickAt = performance.now();
+  if (!ctx) return;
+  const t = ctx.currentTime;
+  boom(t, 165, 42, 0.13, CFG.kick.gain * vel, 0.4);
+  noiseHit(t, 0.2 * vel, 0.03, 'highpass', 1500, sfx);   // the click of the beater
+}
+// going down: a falling sweep, the sound gets muffled and a rumble comes up (setCrouch keeps both in step)
+function crouchStart() {
+  body.crouched = true; body.crouchAt = performance.now();
+  if (!ctx) return;
+  boom(ctx.currentTime, 520, 48, 0.9, CFG.crouch.fallGain * 0.5, 1.1, 'sawtooth').connect(reverbIn);
+}
+// standing back up: the hit, and everything opens again
+function crouchEnd(hit = true) {
+  body.crouched = false; setCrouch(0);
+  if (!hit) return;
+  body.hitAt = performance.now();
+  ripple(W / 2, H / 2, 1.6);
+  if (!ctx) return;
+  const t = ctx.currentTime;
+  boom(t, 120, 32, 0.45, CFG.crouch.hitGain, 1.5);
+  noiseHit(t, 0.35 * CFG.crouch.hitGain, 1.3, 'highpass', 2500, sfx); noiseHit(t, 0.2 * CFG.crouch.hitGain, 1.3, 'highpass', 2500, reverbIn);
+}
+function setCrouch(depth) {   // 0 standing … 1 fully down
+  body.depth = depth;
+  if (!ctx) return;
+  const amt = body.crouched ? clamp01(depth / 0.6) : 0, t = ctx.currentTime;
+  dropFilter.frequency.setTargetAtTime(18000 * Math.pow(CFG.crouch.filterHz / 18000, amt), t, 0.08);
+  rumble.gain.setTargetAtTime(CFG.crouch.rumble * amt, t, 0.15);
 }
 
 // The pad: bass + 4 upper notes, each three detuned saws spread across the stereo field.
@@ -482,8 +539,11 @@ const mkArm = () => ({ pitch: 0.4, level: 0, target: 0, motion: 0, side: 0.5, t:
                        fx: new OneEuro(1.2, 0.4), fy: new OneEuro(1.2, 0.4), fh: new OneEuro(1.5, 0.3) });
 const arms = { Right: mkArm(), Left: mkArm() };
 const tap = { down: false, lat: 0.5, x: 0, y: 0, t: 0 };
+const mkLeg = () => ({ joint: -1, px: 0, py: 0, pt: 0, speed: 0, fx: new OneEuro(2, 0.5), fy: new OneEuro(2, 0.5) });
+const legs = { Right: mkLeg(), Left: mkLeg() };
+const body = { kickAt: -1e9, hitAt: -1e9, crouchAt: 0, crouched: false, depth: 0, stand: 0, legSpeed: 0, fl: new OneEuro(1.5, 0.3) };
 let lastTrack = 0;
-window.music = { harmony, person, arms, cams, voices, band, CFG, zoneWeights, CHORDS, chordPcs }; // for tests and the console
+window.music = { body, legs, harmony, person, arms, cams, voices, band, CFG, zoneWeights, CHORDS, chordPcs }; // for tests and the console
 
 // A phone's frame arrives (or the local camera's, in solo mode).
 // msg: { vw, vh, fov, l: [x, y, visibility] × 13 in 0..1 image coordinates, or null when nobody is seen }
@@ -564,7 +624,7 @@ function track(now, from) {
     person.primary = best?.name ?? null;
     for (const a of Object.values(arms)) { a.px = null; a.fx.reset(); a.fy.reset(); a.fh.reset(); }
   }
-  if (!best) { arms.Left.target = 0; if (!tap.down) arms.Right.target = 0; }
+  if (!best) { arms.Left.target = 0; if (!tap.down) arms.Right.target = 0; if (body.crouched && !keyCrouch) crouchEnd(false); }
   else if (from === best.name) readArms(best, now);
   applyArm('Right', now); applyArm('Left', now);
 }
@@ -592,6 +652,34 @@ function readArms(c, now) {
     } else {                  // controls: its height picks the instrument
       a.target = CFG.bands.leftArmPlays ? a.motion : 0;
       pickBand(a.pitch);
+    }
+  }
+  readLegs(k, hip, torso, ts, now);
+}
+
+// Legs, measured against the hips like the arms. A fast foot = a kick on the drum. Knees that come up to the
+// hips (against how they are when standing, which is learned as you go) = a crouch.
+function readLegs(k, hip, torso, ts, now) {
+  if (Math.min(k[L_KN].v, k[R_KN].v) >= SEEN && !keyCrouch) {
+    const leg = body.fl.filter((mid(k[L_KN], k[R_KN]).y - hip.y) / torso, ts);
+    body.stand += (leg - body.stand) * (leg > body.stand ? 0.2 : 0.003);   // quick to learn standing, slow to forget
+    const depth = body.stand > 0.2 ? clamp01(1 - leg / body.stand) : 0;
+    if (!body.crouched && depth > CFG.crouch.down) crouchStart();
+    else if (body.crouched && depth < CFG.crouch.up) crouchEnd();
+    setCrouch(depth);
+  }
+  body.legSpeed = 0;
+  for (const [name, an, kn] of [['Right', R_AN, R_KN], ['Left', L_AN, L_KN]]) {
+    const l = legs[name], j = k[an].v >= SEEN ? an : k[kn].v >= SEEN ? kn : -1;   // the foot, or the knee if it is hidden
+    if (j < 0) { l.joint = -1; l.speed = 0; continue; }
+    if (j !== l.joint) { l.fx.reset(); l.fy.reset(); }
+    const x = l.fx.filter((k[j].x - hip.x) / torso, ts), y = l.fy.filter((k[j].y - hip.y) / torso, ts);
+    l.speed = j === l.joint ? Math.hypot(x - l.px, y - l.py) / Math.max(0.005, ts - l.pt) : 0;
+    Object.assign(l, { joint: j, px: x, py: y, pt: ts });
+    body.legSpeed = Math.max(body.legSpeed, l.speed);
+    if (l.speed > CFG.kick.speed && now - body.kickAt > CFG.kick.refractoryMs && body.depth < CFG.crouch.up / 2) {
+      playKick(clamp01(0.6 + 0.4 * (l.speed / CFG.kick.speed - 1)));
+      const q = figPx[j]; ripple(q.x, q.y, 1);
     }
   }
 }
@@ -1433,6 +1521,16 @@ $('statsBtn').onclick = () => {
   $('statsBtn').textContent = 'Stats: ' + (showStats ? 'on' : 'off');
   hud.classList.toggle('hidden', !showStats);
 };
+
+// Keys stand in for the body when testing without a camera: K = kick, hold C = crouch (release = stand up).
+let keyCrouch = false;
+addEventListener('keydown', e => {
+  if (e.repeat || !ctx) return;
+  const key = e.key.toLowerCase();
+  if (key === 'k') playKick();
+  if (key === 'c') { keyCrouch = true; crouchStart(); setCrouch(0.6); }
+});
+addEventListener('keyup', e => { if (e.key.toLowerCase() === 'c' && keyCrouch) { keyCrouch = false; crouchEnd(); } });
 
 // Touch / mouse on the computer plays the right arm without a camera: up/down = height, moving = loudness,
 // left/right = where you'd stand across the room (the chords). Handy for testing and as a latency baseline.
