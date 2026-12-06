@@ -294,7 +294,11 @@ const LOOKS = [
   // Melt: every person is a soft white figure that keeps dripping downwards and hazing upwards, coloured by density
   { name: 'Melt', liquid: true, prog: 'melt', melt: true, scale: 1.5 },
   // the wavy melt figure in front of the Sonic rings and colours
-  { name: 'Sonic melt', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, melt: true, wob: 0.6, scale: 1.5 },
+  { name: 'Sonic melt', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, melt: true, scale: 1.5, wob: 0.6 },
+  { name: 'Fig aura', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, melt: true, scale: 1.5, style: 1, wob: 0.35, slim: 0.7, haze: 0.4 },
+  { name: 'Fig mist', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, melt: true, scale: 1.5, style: 2, wob: 0.35, slim: 0.7, haze: 0.5 },
+  { name: 'Fig ink', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, melt: true, scale: 1.5, style: 3, wob: 0.3, slim: 0.7, haze: 0.2 },
+  { name: 'Fig halo', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, melt: true, scale: 1.5, style: 4, wob: 0.3, slim: 0.75, haze: 0.2 },
   { name: 'Melt wavy', liquid: true, prog: 'melt', melt: true, wob: 0.6, scale: 1.5 },   // no falling, but the figure sways
   { name: 'Melt original', liquid: true, prog: 'melt', melt: true, orig: true, scale: 1.5 },   // falls and wobbles
 ];
@@ -1246,7 +1250,7 @@ void main(){
 }`;
 const MELT_FRAG = `#version 300 es
 precision highp float;
-uniform sampler2D uBuf, uMask; uniform vec2 uRes; uniform float uTime, uOrig, uOver;
+uniform sampler2D uBuf, uMask; uniform vec2 uRes; uniform float uTime, uOrig, uOver, uHaze;
 out vec4 o;
 float h3(vec3 p){ return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
 float n3(vec3 p){ vec3 i = floor(p), f = fract(p); f = f*f*(3.-2.*f);
@@ -1264,7 +1268,7 @@ float dens(vec2 uv){
   for (int i = -4; i <= 4; i++) {                                           // haze: the mask smeared 6.4% H vertically
     float k = exp(-float(i * i) / 8.);
     up += k * textureLod(uMask, uv + vec2(0., float(i) * 0.018), 2.6).r; uw += k; }
-  return 1. - exp(-1.15 * (b + 0.9 * up / uw));
+  return 1. - exp(-1.15 * (b + 0.9 * uHaze * up / uw));
 }
 void main(){
   vec2 uv = gl_FragCoord.xy / uRes, q = uv * vec2(1., uRes.y / uRes.x);
@@ -1279,6 +1283,13 @@ void main(){
   vec3 dq = fract(vec3(gl_FragCoord.xyx) * 0.1031 + fract(uTime) * 7.); dq += dot(dq, dq.yzx + 33.33);
   c += (fract((dq.x + dq.y) * dq.z) - 0.5) / 255.;
   o = vec4(c, uOver > 0.5 ? smoothstep(0.02, 0.55, d) : 1.);
+  if (uOver > 3.5) {        // halo: only a fine bright rim, the inside barely there
+    float rim = smoothstep(0.16, 0.34, d) * (1. - smoothstep(0.38, 0.62, d));
+    o = vec4(mix(vec3(0.75, 0.86, 1.), vec3(1.), rim), max(rim * 0.95, smoothstep(0.3, 0.6, d) * 0.16));
+  } else if (uOver > 2.5)   // ink: a crisp deep-blue shadow
+    o = vec4(mix(vec3(0.16, 0.14, 0.42), vec3(0.04, 0.05, 0.16), smoothstep(0.3, 0.7, d)), smoothstep(0.24, 0.42, d) * 0.9 + smoothstep(0.03, 0.24, d) * 0.08);
+  else if (uOver > 1.5)     // mist: soft white, no coloured edge
+    o = vec4(mix(mix(a, b, m) / 255., vec3(1.), 0.82), smoothstep(0.08, 0.6, d) * 0.92);
 }`;
 const melt = { cv: null, g: null, mask: null, tex: [], fbo: [], cur: 0, w: 0, h: 0, last: 0 };
 function meltCapsule(c, a, b, ra, rb) {
@@ -1292,7 +1303,7 @@ function meltMask(look) {
   const mw = 512, mh = Math.max(64, Math.round(512 * H / W));
   if (!melt.cv) { melt.cv = document.createElement('canvas'); melt.g = melt.cv.getContext('2d'); }
   if (melt.cv.width !== mw || melt.cv.height !== mh) { melt.cv.width = mw; melt.cv.height = mh; }
-  const c = melt.g, sx = mw / W, k = look.scale || 1;
+  const c = melt.g, sx = mw / W, k = look.scale || 1, slim = look.slim || 1;
   c.globalAlpha = 1; c.fillStyle = '#000'; c.fillRect(0, 0, mw, mh); c.fillStyle = '#fff';
   players.forEach(p => {
     if (p.vis < 0.03) return;
@@ -1305,13 +1316,13 @@ function meltMask(look) {
     const sh = mid(P(L_SH), P(R_SH)), hip = mid(P(L_HIP), P(R_HIP));
     const B = p.meltB = lerp(p.meltB || 0, 3.4 * Math.hypot(sh.x - hip.x, sh.y - hip.y), p.meltB ? 0.1 : 1);
     c.globalAlpha = Math.min(1, p.vis * (p.glow ?? 1) * 1.2);
-    const bone = (a, b, ra, rb) => meltCapsule(c, a, b, ra * B, rb * B);
+    const bone = (a, b, ra, rb) => meltCapsule(c, a, b, ra * B * slim, rb * B * slim);
     // torso: the shoulder-hip quad, grown outwards a little
-    c.lineJoin = 'round'; c.lineWidth = 0.06 * B; c.strokeStyle = '#fff';
+    c.lineJoin = 'round'; c.lineWidth = 0.06 * B * slim; c.strokeStyle = '#fff';
     c.beginPath(); [L_SH, R_SH, R_HIP, L_HIP].forEach((i, n) => { const q = P(i); n ? c.lineTo(q.x, q.y) : c.moveTo(q.x, q.y); });
     c.closePath(); c.fill(); c.stroke();
     if (ok(NOSE)) { const hd = P(NOSE); bone(hd, sh, 0.030, 0.036);
-      c.beginPath(); c.ellipse(hd.x, hd.y, 0.055 * B, 0.074 * B, 0, 0, 7); c.fill(); }
+      c.beginPath(); c.ellipse(hd.x, hd.y, 0.055 * B * (0.5 + 0.5 * slim), 0.074 * B * (0.5 + 0.5 * slim), 0, 0, 7); c.fill(); }
     [[L_SH, L_EL, L_WR], [R_SH, R_EL, R_WR]].forEach(([a, b, d]) => {
       if (ok(b)) bone(P(a), P(b), 0.040, 0.030);
       if (ok(b) && ok(d)) { bone(P(b), P(d), 0.029, 0.021); bone(P(d), past(P(b), P(d), 0.05 * B), 0.023, 0.015); }
@@ -1522,7 +1533,7 @@ function frame(now) {
     if (look.liquid) {
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, simOK ? simTex[simCur] : null);
       gl.uniform1i(P.u('uSim'), 0); gl.uniform2f(P.u('uSimTexel'), 1 / (simW || 1), 1 / (simH || 1));
-      if (look.prog === 'melt') { gl.uniform1f(P.u('uOver'), 0); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, melt.tex[melt.cur]); gl.activeTexture(gl.TEXTURE0);
+      if (look.prog === 'melt') { gl.uniform1f(P.u('uOver'), 0); gl.uniform1f(P.u('uHaze'), 1); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, melt.tex[melt.cur]); gl.activeTexture(gl.TEXTURE0);
         gl.uniform1i(P.u('uBuf'), 2); gl.uniform1i(P.u('uMask'), 1); gl.uniform1f(P.u('uOrig'), look.wob ?? (look.orig ? 1 : 0)); }
       if (!look.prog) {
         gl.uniform4f(P.u('uLook'), look.hand, simOK ? look.wave : 0, look.bubble, look.fill);
@@ -1537,7 +1548,7 @@ function frame(now) {
       gl.uniform2f(M.u('uRes'), glc.width, glc.height); gl.uniform1f(M.u('uTime'), t);
       gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, melt.tex[melt.cur]); gl.activeTexture(gl.TEXTURE0);
       gl.uniform1i(M.u('uBuf'), 2); gl.uniform1i(M.u('uMask'), 1);
-      gl.uniform1f(M.u('uOrig'), look.wob ?? 0); gl.uniform1f(M.u('uOver'), 1);
+      gl.uniform1f(M.u('uOrig'), look.wob ?? 0); gl.uniform1f(M.u('uOver'), look.style || 1); gl.uniform1f(M.u('uHaze'), look.haze ?? 1);
       gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
       gl.drawArrays(gl.TRIANGLES, 0, 3); gl.disable(gl.BLEND);
     }
