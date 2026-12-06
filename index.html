@@ -1655,7 +1655,7 @@ function onHubData(name, d) {
 // ---------- latency stats ----------
 // Shown at the top of every readout: the page's version and config.js's. If they differ, or are older than
 // expected, the browser is still holding an old copy.
-const BUILD = 16, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
+const BUILD = 17, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
 const stat = { fps: 0, infer: 0, age: null, frames: 0, t0: performance.now(), delegate: '-', lens: LENS };
 const ema = (old, v, k = 0.1) => old ? old + (v - old) * k : v;
 function updateHud() {

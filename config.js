@@ -2,7 +2,7 @@
 // Distances are in torso lengths (shoulder line to hip line), so they don't change with distance to the phone.
 // Heights run 0 (arm hanging) … ~0.5 (shoulder height) … 1 (straight up).
 export const CONFIG = {
-  build: 16,           // shown on the readouts next to the page's own number; raise both together
+  build: 17,           // shown on the readouts next to the page's own number; raise both together
   // ---- several people in the room ----
   // The person nearest the phone (the one who looks biggest) leads: full loudness, and their gestures count.
   // Everyone else plays quietly in the background with their own voice and instrument.
