@@ -900,7 +900,7 @@ function readLegs(k, hip, sh, torso, ts, now) {
   // with both feet seen, only what one does and the other doesn't counts; with one, a crouch must not be under way
   const reach = both ? Math.hypot(a.x - b.x, a.y - b.y) : (a || b) && body.depth < C.up / 2 ? Math.hypot((a || b).x, (a || b).y) : 0;
   body.reach = reach;
-  if (act && !body.kickOut && reach > K.reach && !body.crouched && now - body.kickAt > K.refractoryMs &&
+  if (K.on && act && !body.kickOut && reach > K.reach && !body.crouched && now - body.kickAt > K.refractoryMs &&
       Math.max(a?.speed || 0, b?.speed || 0) > K.speed) {
     body.kickOut = true; body.outAt = now;
     const far = both ? (Math.hypot(a.x, a.y) > Math.hypot(b.x, b.y) ? a : b) : a || b;
@@ -1450,7 +1450,7 @@ function drawDebug() {
     [person.steer === 'hand', 'harmony from hand', person.steer === 'hand' ? 'out ' + pct(arms.Right.side) : 'room steers'],
     [gest.together, 'hands together', gest.cleared ? 'cleared' : !CFG.loop.on ? 'loops are off' : gest.armed ? 'let go = record' : ''],
     [!!loops.rec, 'recording loop', `${loops.layers.filter(l => l.fadeAt == null).length}/${CFG.loop.maxLayers} loops`],
-    [now - body.kickAt < 250, 'kick', `reach ${body.reach.toFixed(2)} of ${CFG.kick.reach}`],
+    [now - body.kickAt < 250, 'kick', CFG.kick.on ? `reach ${body.reach.toFixed(2)} of ${CFG.kick.reach}` : 'off'],
     [now < groove.until, 'beat running', now < groove.until ? `${Math.ceil((groove.until - now) / BEAT_MS)} beats left` : 'kick to start'],
     [body.crouched, 'crouch', `${pct(body.depth)} of ${pct(CFG.crouch.down)}`],
     [now - body.hitAt < 500, 'drop hit', ''],

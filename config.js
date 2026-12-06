@@ -66,6 +66,7 @@ export const CONFIG = {
   },
   // ---- leg kick → drum, and it sets a beat going ----
   kick: {
+    on: false,         // false = leg movement does nothing (the K key still starts the beat, for testing)
     reach: 0.22,       // how far one foot must leave its resting place, against the other foot (torso lengths)
     speed: 0.7,        // …while moving at least this fast (torso lengths / s), so a slow shuffle doesn't count
     minScore: 0.15,    // leg joints count from this confidence (legs are often seen worse than arms)
