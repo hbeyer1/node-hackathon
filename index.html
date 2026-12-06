@@ -258,7 +258,7 @@ const LOOKS = [
   // Sonic: clean rings keep travelling out from the middle, their height following the sound as it was when
   // they left; they bend a white light seen through them. Moving arms make no waves themselves: they pull
   // the rings and the light towards them (rings, orb, refr).
-  { name: 'Sonic', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1 },
+  { name: 'Sonic', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true },
   { name: 'Glass', liquid: true, hand: 1.0, wave: 1.0, bubble: 0, fill: 0.2, drops: 0.3 },
   { name: 'Water', liquid: true, hand: 0.3, wave: 1.7, bubble: 0, fill: 0, drops: 2.2 },
   { name: 'Pulse', liquid: true, hand: 1.0, wave: 1.2, bubble: 1, fill: 1, drops: 0 },
@@ -749,7 +749,7 @@ void main() {
     float swirl = 0.5 + 0.5 * sin(pc.x * 3.2 + uTime * 0.31 + 1.6 * sin(pc.y * 3.7 - uTime * 0.23) + atan(pc.y, pc.x));
     vec3 field = mix(uColA, uColB, smoothstep(0.15, 0.85, swirl));
     field = mix(field, vec3(1.), 0.25 * exp(-dot(pc, pc) * 5.));             // lighter towards the middle
-    field *= (1. - 0.45 * smoothstep(0.35, 1.2, length(p))) * max(0.35, 1. + dot(g, vec2(-0.9, 1.1)));
+    field *= 1.5 * max(0.35, 1. + dot(g, vec2(-0.9, 1.1)));
     col = field + col * 0.55;
   }
   // milky body inside the hand, with the same colour split along its outline
@@ -765,8 +765,15 @@ void main() {
   col = max(col, orb * 0.97 * uSonic.x);
   // faint glow under the surface so it never goes completely dead
   col += vec3(0.015, 0.03, 0.08) * hm * uLook.x;
-  col *= 1. - 0.35 * smoothstep(0.3, 1.1, length(p));
-  o = vec4(1. - exp(-col * 1.25), 1.);
+  if (uBg == 0.) col *= 1. - 0.35 * smoothstep(0.3, 1.1, length(p));
+  vec3 outc = 1. - exp(-col * 1.25);
+  if (uBg > 0.) {
+    // the colour is a soft-edged circle on a white page; it swells with the sound, hands pull its edge, and
+    // the figure stays visible where it reaches outside
+    float Rc = 0.43 + 0.07 * uLevel;
+    outc = mix(vec3(1.), outc, max(smoothstep(Rc * 1.22, Rc * 0.6, length(pw)), hm * 0.88));
+  }
+  o = vec4(outc, 1.);
 }`;
 // Sunlight bouncing off pool water onto a ceiling: a slowly drifting net of light whose bright threads sit
 // where a wave field crosses zero. The simulated ripples and the hands push that field around.
@@ -986,7 +993,7 @@ function drawUI() {
   g.clearRect(0, 0, W, H);
   g.textBaseline = 'middle'; g.textAlign = 'start';
   if (role === 'cam') return drawCamOverlay();
-  const dark = LOOKS[lookIdx].liquid;
+  const dark = isDark();
   if (harmony.voicing) { // the chord that is sounding
     g.textAlign = 'center'; g.font = '600 15px system-ui, sans-serif'; g.fillStyle = dark ? 'rgba(220,230,255,.55)' : 'rgba(26,26,46,.5)';
     g.fillText(CHORDS[harmony.key].name, W / 2, 30);
@@ -1019,7 +1026,7 @@ function drawUI() {
 // Top-down map of the room: instrument zones from front to back, the phones, and where the person stands.
 function drawRoomMap() {
   const s = Math.min(230 / LEN, 115 / WID), w = LEN * s, h = WID * s, x0 = 16, y0 = H - 70 - h;
-  g.fillStyle = LOOKS[lookIdx].liquid ? 'rgba(225,232,245,.8)' : 'rgba(255,255,255,.65)'; g.fillRect(x0 - 8, y0 - 24, w + 92, h + 44);
+  g.fillStyle = isDark() ? 'rgba(225,232,245,.8)' : 'rgba(255,255,255,.65)'; g.fillRect(x0 - 8, y0 - 24, w + 92, h + 44);
   g.font = '9px ui-monospace, Menlo, monospace';
   g.fillStyle = '#334'; g.fillText('front', x0, y0 - 12);
   g.textAlign = 'end'; g.fillText('back', x0 + w, y0 - 12);
@@ -1408,10 +1415,11 @@ function setSound(i) {
   $('soundBtn').textContent = 'Sound: ' + SOUND_MODES[soundMode];
 }
 $('soundBtn').onclick = () => setSound(soundMode + 1);   // Room = by where you stand, or fix one instrument
+const isDark = () => LOOKS[lookIdx].liquid && !LOOKS[lookIdx].light;
 function setLook(i) {
   lookIdx = (i + LOOKS.length) % LOOKS.length;
   $('lookBtn').textContent = 'Look: ' + LOOKS[lookIdx].name;
-  document.body.classList.toggle('dark', LOOKS[lookIdx].liquid && role !== 'cam');
+  document.body.classList.toggle('dark', isDark() && role !== 'cam');
 }
 $('lookBtn').onclick = () => setLook(lookIdx + 1);
 setLook(lookIdx);
