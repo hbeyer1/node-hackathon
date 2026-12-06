@@ -9,6 +9,29 @@ the visual looks below. Links, relative to wherever the page is hosted:
 - Computer: `?role=view&room=node`
 - Everything on one device: `?role=solo`
 - No camera, a stand-in figure plays (touch takes over): `?role=demo`
+- Try the new piano chords without a camera: `?role=demo&sound=piano&stats=0`
+
+## Soft bass and piano chords
+
+- **Bass: on/off** adds a deep, rounded bass under each harmony change, with a soft bloom and no reverb.
+  It starts on: a stronger centred sine, a mellow triangle an octave up, and a quiet, gently detuned
+  stereo body above that. Only the higher layer spreads out; the chest-weight low end stays mono.
+  This replaces the earlier nasal harmonic stack rather than simply making that stack louder.
+- **Keys: Piano chords/Celesta** changes only the fourth instrument band. Piano is the default: four
+  soft, slightly imperfect synthesized strings follow the current harmony, rather than the old FM bell.
+  The other three instruments, gesture mapping, camera tracking and visual looks are unchanged.
+- **Sound: Piano** fixes the right hand to piano chords; **Sound: Room** follows the left-hand bands.
+  In the camera-free demo, drag up/down to change register and left/right to steer the harmony.
+
+`config.js` has `subBass` (level, `body`, upper-body `width`, and envelopes) and `piano` (default and chord density).
+Set `subBass.body` to `0` for just the deep sine, or `width` to `0` for a centred upper layer too.
+For an old-sound comparison, open `?role=demo&bass=0&piano=0`. No shimmer or tape effects are added
+to the live room. The existing pad keeps playing; piano chords sit above it. All sound remains Web Audio
+synthesis, not acoustic piano samples. New synthesis helpers live in `room-sound.js`.
+
+To verify the additions, serve the repository and open `tests/room-sound.html`: deterministic offline
+renders check root/register preservation, bass silence/bounds/cleanup, small-speaker-filtered output,
+and piano-chord headroom/release. Filtered checks approximate bass roll-off; they are not hardware tests.
 
 ## The room
 
@@ -45,7 +68,7 @@ Everything is measured against your own body (in torso lengths from the hips), s
   chord. The more the arm moves, the louder and brighter; when it stops, the note fades.
 - **Right hand out to the side** steers the harmony: close to the body the chords stay calm and at home, far out
   they get darker.
-- **Left hand height picks the instrument**, in 4 bands from low to high: Strings, Flute, Harp, Celesta. A border
+- **Left hand height picks the instrument**, in 4 bands from low to high: Strings, Flute, Harp, Piano (or Celesta). A border
   only counts once the hand is clearly past it, so it doesn't flicker. The left arm itself is silent.
 - Loop recording is **off** for now (`loop.on` in `config.js`); holding both hands together for about 2 s still
   stops the beat. When on: **both hands together, then let go** records a loop of what the right arm plays for 8 beats: a rising beep

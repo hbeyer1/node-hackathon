@@ -1,0 +1,96 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Room sound checks</title>
+<h1>Room sound checks</h1>
+<p>Offline renders, no camera or speakers needed.</p>
+<pre id="results">Rendering…</pre>
+<script type="module">
+import { SoftSubBass, subMidi, pianoVoicing, feltChord } from '../room-sound.js';
+const results = [];
+function check(value, message) { results.push({ passed: !!value, message }); if (!value) throw new Error(message); }
+function rms(data, from = 0, to = data.length) {
+  let sum = 0; for (let i = from; i < to; i++) { if (!Number.isFinite(data[i])) throw new Error('Non-finite sample'); sum += data[i] ** 2; }
+  return Math.sqrt(sum / (to - from));
+}
+function magnitude(data, frequency, from = rate, count = rate) {
+  let real = 0, imag = 0;
+  for (let i = 0; i < count; i++) {
+    const phase = 2 * Math.PI * frequency * i / rate;
+    real += data[from + i] * Math.cos(phase); imag += data[from + i] * Math.sin(phase);
+  }
+  return 2 * Math.hypot(real, imag) / count;
+}
+const rate = 24000;
+const context = seconds => new OfflineAudioContext(1, seconds * rate, rate);
+const output = async ctx => (await ctx.startRendering()).getChannelData(0);
+window.done = (async () => {
+  try {
+    for (let midi = 24; midi < 84; midi++) {
+      const sub = subMidi(midi);
+      check(sub >= 29 && sub <= 40 && (sub - midi) % 12 === 0, `Sub preserves root and low register for MIDI ${midi}`);
+    }
+    const upper = [62, 66, 69, 73];
+    const voiced = pianoVoicing(77, upper);
+    check(voiced.length === 4 && voiced.every((m, i) => (m - upper[i]) % 12 === 0), 'Piano preserves all four harmony-engine chord tones');
+    check(voiced[1] - voiced[0] === upper[1] - upper[0], 'Piano preserves the existing voice leading');
+
+    const offCtx = context(3), off = new SoftSubBass(offCtx, offCtx.destination, { on: false });
+    off.setChord(38, 0.1); const silent = await output(offCtx);
+    check(rms(silent) === 0, 'Bass off is completely silent');
+
+    const onCtx = context(3), on = new SoftSubBass(onCtx, onCtx.destination);
+    on.setChord(38, 0.1); on.setChord(38, 0.2);
+    check(on.voices.size === 1, 'Repeated chord roots do not accumulate bass oscillators');
+    const bass = await output(onCtx), level = rms(bass, rate);
+    check(level > 0.11 && level < 0.2, `Bass has a controlled chest-weight level (${level.toFixed(3)} RMS)`);
+
+    // Approximate a small speaker losing its sub bass, at the lowest supported root.
+    async function speakerBass(body) {
+      const ctx = context(3), filter = ctx.createBiquadFilter();
+      filter.type = 'highpass'; filter.frequency.value = 220; filter.Q.value = Math.SQRT1_2;
+      filter.connect(ctx.destination);
+      const layer = new SoftSubBass(ctx, filter, { body }); layer.setChord(29, 0);
+      return output(ctx);
+    }
+    const pureSpeaker = await speakerBass(0), warmSpeaker = await speakerBass(0.85);
+    const pureLevel = rms(pureSpeaker, rate), warmLevel = rms(warmSpeaker, rate);
+    check(warmLevel > 0.015 && warmLevel > pureLevel * 2.5,
+      `Warm bass survives 220 Hz speaker roll-off (${warmLevel.toFixed(3)} vs pure sine ${pureLevel.toFixed(3)} RMS)`);
+    const pureCtx = context(3), pure = new SoftSubBass(pureCtx, pureCtx.destination, { body: 0 });
+    pure.setChord(38, 0.1); const pureBass = await output(pureCtx), rootHz = 440 * 2 ** ((38 - 69) / 12);
+    check(Math.abs(magnitude(bass, rootHz) / magnitude(pureBass, rootHz) - 1) < 0.01,
+      'Adding the broad body leaves the centred sub fundamental intact');
+
+    const stereoCtx = new OfflineAudioContext(2, 3 * rate, rate), stereoBass = new SoftSubBass(stereoCtx, stereoCtx.destination);
+    stereoBass.setChord(38, 0.1); const stereo = await stereoCtx.startRendering();
+    const left = stereo.getChannelData(0), right = stereo.getChannelData(1);
+    const side = left.map((value, i) => (value - right[i]) / 2);
+    check(rms(side, rate) > 0.003, 'The quiet upper body has genuine stereo width');
+    check(magnitude(side, rootHz) < magnitude(left, rootHz) * 0.01,
+      'The chest-weight fundamental stays centred instead of spreading out of phase');
+
+    const changesCtx = context(20), changes = new SoftSubBass(changesCtx, changesCtx.destination);
+    [38, 35, 43, 45, 38, 40].forEach((midi, i) => changes.setChord(midi, i * 3));
+    const changing = await output(changesCtx);
+    let bassPeak = 0; for (const sample of changing) bassPeak = Math.max(bassPeak, Math.abs(sample));
+    check(bassPeak < 0.5, `Root changes retain headroom (peak ${bassPeak.toFixed(3)})`);
+    check(changes.voices.size === 1, 'Finished bass voices are cleaned up after chord changes');
+
+    const pianoCtx = context(8), noise = pianoCtx.createBuffer(1, rate, rate);
+    const noiseData = noise.getChannelData(0);
+    for (let i = 0; i < noiseData.length; i++) noiseData[i] = Math.sin(i * 151.23) * 0.5;
+    feltChord(pianoCtx, pianoCtx.destination, noise, 65, upper, 0.8, 0.2);
+    const piano = await output(pianoCtx);
+    let peak = 0; for (const sample of piano) peak = Math.max(peak, Math.abs(sample));
+    check(rms(piano, rate / 4, rate) > 0.01, 'Piano chord is audible');
+    check(peak < 0.9, `Four piano notes leave headroom (peak ${peak.toFixed(3)})`);
+    check(rms(piano, 6 * rate) === 0, 'Piano voice and hammer stop after the release');
+    document.title = 'PASS — Room sound checks';
+  } catch (error) {
+    results.push({ passed: false, message: error.stack || String(error) });
+    document.title = 'FAIL — Room sound checks';
+  }
+  document.getElementById('results').textContent = results.map(r => `${r.passed ? 'PASS' : 'FAIL'} ${r.message}`).join('\n');
+  return results;
+})();
+</script>
