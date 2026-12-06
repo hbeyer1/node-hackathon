@@ -3,9 +3,15 @@
 // Heights run 0 (arm hanging) … ~0.5 (shoulder height) … 1 (straight up).
 export const CONFIG = {
   // ---- several people in the room ----
+  // The person nearest the phone (the one who looks biggest) leads: full loudness, and their gestures count.
+  // Everyone else plays quietly in the background with their own voice and instrument.
   people: {
     on: true,          // false = follow one person only, as before
-    max: 4,            // most players at once (each has their own voices and instrument)
+    max: 6,            // most people at once (the model finds at most 6)
+    backLevel: 0.25,   // loudness of everyone but the nearest person (0 = silent, 1 = as loud as the nearest)
+    backGestures: false, // true = people in the background can also kick, crouch, record and steer the chords
+    frontMargin: 0.2,  // someone must look this much bigger (0.2 = 20%) than the current nearest to take over
+    fadeS: 0.5,        // seconds to fade between loud and background when the nearest person changes
     confirmFrames: 3,  // a new person must be seen this many frames in a row before they can play
     goneMs: 1500,      // someone not seen for this long has left
     matchDist: 1.5,    // how far (in their torso lengths) someone may move between two frames and stay the same player

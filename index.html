@@ -646,8 +646,9 @@ const mkPlayer = () => ({ person: mkPerson(), arms: { Right: mkArm(), Left: mkAr
   body: mkBody(), frame0: mkFrame(), figF: mkFigF(), seenAt: KP.map(() => -1e9), voices: {}, band: mkBand(),
   gest: { together: false, togetherAt: 0, armed: false, cleared: false },          // the hands-together gesture
   figPx: KP.map(() => ({ x: 0, y: 0, v: 0 })), vis: 0,                                // the figure's joints on screen
-  pose: null, poseAt: -1e9, c: null, T: 1 });                                        // latest sighting: where in the picture, how big
+  pose: null, poseAt: -1e9, c: null, T: 1, near: 0, gain: 0 });   // …and how near (apparent size), how loud (0..1)                                        // latest sighting: where in the picture, how big
 const players = [mkPlayer()], cands = [];
+players[0].gain = 1;
 let cur, person, arms, legs, body, frame0, figF, seenAt, voices, band, gest, figPx, primaryCam = null;
 function use(p) { cur = p; ({ person, arms, legs, body, frame0, figF, seenAt, voices, band, gest, figPx } = p); }
 use(players[0]);
@@ -670,7 +671,7 @@ function sighting(pose) {
 }
 function assign(poses, now) {
   const P = CFG.people, seenList = poses.map(sighting), live = players.filter(p => p.c && now - p.poseAt < P.goneMs);
-  const take = (p, q) => Object.assign(p, { pose: q.pose, poseAt: now, c: q.c, T: q.T });
+  const take = (p, q) => Object.assign(p, { pose: q.pose, poseAt: now, c: q.c, T: q.T, near: p.near ? lerp(p.near, q.T, 0.2) : q.T });
   const pairs = [];
   for (const p of live) for (const q of seenList) { const d = dist(p.c, q.c) / Math.max(p.T, q.T); if (d < P.matchDist) pairs.push({ p, q, d }); }
   pairs.sort((a, b) => a.d - b.d);
@@ -772,6 +773,18 @@ function track(now, from) {
     }
   }
   if (best && from === best.name) assign(CFG.people.on ? best.poses.slice(0, CFG.people.max) : best.poses.slice(0, 1), now);
+  // The nearest person (the one who looks biggest to the phone) is players[0]: loud, and the one whose gestures
+  // count. Someone else takes over only when clearly nearer, so two people side by side don't keep swapping.
+  if (players.length > 1 && !tap.down) {
+    const live = p => now - p.poseAt < 500, first = players[0];
+    let front = first;
+    for (const p of players) if (live(p) && (!live(front) || p.near > front.near)) front = p;
+    if (front !== first && (!live(first) || front.near > first.near * (1 + CFG.people.frontMargin))) {
+      use(first); if (body.crouched) crouchEnd(false);
+      first.gest.together = first.gest.armed = false;
+      players.splice(players.indexOf(front), 1); players.unshift(front);
+    }
+  }
   // with one person in every picture, a second phone helps to place them; with several, each phone's people
   // can't be told apart across phones, so everyone is placed from the one phone
   const alone = !fresh.some(c => c.poses.length > 1), gone = Math.max(FRESH_MS, ...Object.values(cams).map(freshFor));
@@ -817,7 +830,7 @@ function readArms(pose, camName, now) {
   // Both hands together: letting go after a short hold starts a loop, holding on clears every loop.
   // While they are close the instrument stays as it is.
   const L = CFG.loop, bothSeen = seen(k, L_WR, now) && seen(k, R_WR, now), gap = bothSeen ? dist(k[L_WR], k[R_WR]) / torso : 9;
-  const tog = gap < L.together;
+  const tog = gap < L.together && (lead || CFG.people.backGestures);
   if (tog && !gest.together) { gest.togetherAt = now; gest.cleared = false; }
   gest.armed = tog && !gest.cleared && now - gest.togetherAt >= L.holdMs;
   if (tog && !gest.cleared && now - gest.togetherAt >= L.clearMs) { gest.cleared = true; clearLoops(); }
@@ -852,6 +865,7 @@ function readArms(pose, camName, now) {
 function readLegs(k, hip, sh, torso, ts, now) {
   const C = CFG.crouch, K = CFG.kick, dt = body.pt ? Math.min(0.3, ts - body.pt) : 0;
   body.pt = ts;
+  const act = cur === players[0] || CFG.people.backGestures;   // people in the background don't trigger anything
   if (!(keyCrouch && cur === players[0])) {
     if (body.baseY == null) { body.baseY = sh.y; body.torsoRef = torso; }
     if (!body.crouched) {   // standing height: follows up at once, down slowly (walking away must not look like a crouch)
@@ -864,7 +878,7 @@ function readLegs(k, hip, sh, torso, ts, now) {
       body.stand += (leg - body.stand) * (leg > body.stand ? 0.2 : 0.003);   // quick to learn standing, slow to forget
       if (body.stand > 0.3) depth = Math.max(depth, clamp01(1 - leg / body.stand) * C.kneeWeight);
     }
-    if (!body.crouched && depth > C.down) crouchStart();
+    if (!body.crouched && depth > C.down && act) crouchStart();
     else if (body.crouched && depth < C.up) crouchEnd();
     else if (body.crouched && now - body.crouchAt > C.maxHoldS * 1000) { crouchEnd(false); body.baseY = sh.y; body.stand = 0; }
     setCrouch(depth);
@@ -886,7 +900,7 @@ function readLegs(k, hip, sh, torso, ts, now) {
   // with both feet seen, only what one does and the other doesn't counts; with one, a crouch must not be under way
   const reach = both ? Math.hypot(a.x - b.x, a.y - b.y) : (a || b) && body.depth < C.up / 2 ? Math.hypot((a || b).x, (a || b).y) : 0;
   body.reach = reach;
-  if (!body.kickOut && reach > K.reach && !body.crouched && now - body.kickAt > K.refractoryMs &&
+  if (act && !body.kickOut && reach > K.reach && !body.crouched && now - body.kickAt > K.refractoryMs &&
       Math.max(a?.speed || 0, b?.speed || 0) > K.speed) {
     body.kickOut = true; body.outAt = now;
     const far = both ? (Math.hypot(a.x, a.y) > Math.hypot(b.x, b.y) ? a : b) : a || b;
@@ -906,7 +920,7 @@ function applyArm(name, now) {
   if (before < 0.3 && a.level >= 0.3 && person.fig) { const q = figPx[name === 'Right' ? R_WR : L_WR]; ripple(q.x, q.y, 0.7); }
   if (name === 'Right' && loops.rec?.who === cur) loops.rec.frames.push({ t: now - loops.rec.t0, h: a.pitch, l: a.level, w: mixWeights().slice() });
   const lat = tap.down ? tap.lat : person.y / WID;
-  voices[name]?.update(a.pitch, a.level, mixWeights(), Math.max(-1, Math.min(1, (lat * 2 - 1) * 0.6 + (name === 'Right' ? 0.2 : -0.2))));
+  voices[name]?.update(a.pitch, a.level * cur.gain, mixWeights(), Math.max(-1, Math.min(1, (lat * 2 - 1) * 0.6 + (name === 'Right' ? 0.2 : -0.2))));
 }
 
 // ---------- WebGL orb ----------
@@ -1430,7 +1444,7 @@ function drawDebug() {
   // gestures: a lit dot = firing right now
   const pct = v => (v * 100).toFixed(0) + '%', n = voices.Right?.mainNote();
   const rows = [
-    [players.length > 1, 'people', `${players.filter(p => p.person.present).length} tracked (this shows the first)`],
+    [players.length > 1, 'people', `${players.filter(p => p.person.present).length} tracked (this shows the nearest)`],
     [arms.Right.level > 0.05, 'right arm plays', (n != null ? noteName(n) + ' · ' : '') + 'move ' + pct(arms.Right.motion)],
     [arms.Left.motion > CFG.ambient.armActive, 'left hand: band', ZONES[band.idx].name + (soundMode ? ' (button fixes sound)' : '')],
     [person.steer === 'hand', 'harmony from hand', person.steer === 'hand' ? 'out ' + pct(arms.Right.side) : 'room steers'],
@@ -1479,7 +1493,7 @@ function conduct() {
   const dt = Math.min(0.2, (now - lastConduct) / 1000), glide = s => 1 - Math.exp(-dt / s);
   lastConduct = now;
   // several people: the average of the hands in use; nobody using their arms: the average of where they stand
-  const there = players.filter(p => p.person.present), avg = a => a.reduce((x, y) => x + y, 0) / a.length;
+  const there = players.filter((p, i) => p.person.present && (!i || CFG.people.backGestures)), avg = a => a.reduce((x, y) => x + y, 0) / a.length;
   for (const p of players) p.person.steer = now - p.person.armsAt < CFG.ambient.idleMs ? 'hand' : 'room';
   const hands = there.filter(p => p.person.steer === 'hand');
   if (tap.down) harmony.target = tap.lat;
@@ -1500,6 +1514,8 @@ function conduct() {
   runLoops(now);
   const kb = glide(CFG.bands.blendS);                          // crossfade to the left hand's instrument
   for (const p of players) p.band.w = p.band.w.map((w, i) => w + ((i === p.band.idx) - w) * kb);
+  const kg = glide(CFG.people.fadeS);                          // the nearest person loud, everyone else in the background
+  players.forEach((p, i) => { p.gain += ((i ? CFG.people.backLevel : 1) - p.gain) * kg; });
   if (now < nextBeatAt) return;
   nextBeatAt = now - nextBeatAt < BEAT_MS ? nextBeatAt + BEAT_MS : now + BEAT_MS; // steady beats; restart after a stall
   beats++;
