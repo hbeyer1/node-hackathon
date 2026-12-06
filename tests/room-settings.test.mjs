@@ -17,8 +17,9 @@ function room(search = '') {
     const Q = new URLSearchParams(search), CFG = { subBass: { on: true, gain: 0.2 } };
     ${section('const num =', 'const clamp01 =')}
     let soundMode = 0, lookIdx = 0;
-    const subBass = null, played = [], ctx = { currentTime: 1 };
-    const pluckHarp = () => played.push('Harp'), pluckPianoChord = () => played.push('Piano');
+    const subBass = null, played = [], voices = {}, ctx = { currentTime: 1 };
+    let pianoReady = true;
+    const pluckHarp = () => played.push('Harp'), pluckPianoChord = () => pianoReady && played.push('Piano');
     const pickNote = () => 60, midiHz = note => note;
     ${section('const INST =', 'const BLEND =')}
     const SOUND_MODES = ['Room', ...ZONES.map(zone => zone.name)];
@@ -32,8 +33,9 @@ function room(search = '') {
     ${section('function setSound(i)', 'const requestedSound =')}
     ${section('function roomSettings()', 'const remoteURL =')}
     ({ read: roomSettings, apply: applyRoomSettings, select: setSound,
+       setBand: weights => { band.w = weights; }, allowPiano: ready => { pianoReady = ready; },
        play: arm => {
-         const voice = { arm, out: {}, parts: ZONES.map(() => ({ note: null })) };
+         const voice = voices[arm] ||= { arm, out: {}, parts: ZONES.map(() => ({ note: null })) };
          update.call(voice, 0.5, 1, mixWeights(), 0);
          return played.pop();
        } })
@@ -48,6 +50,29 @@ test('the fourth Room band always plays Piano, including with old piano query fl
     assert.equal('pianoOn' in screen.read(), false);
     for (const arm of ['Right', 'Left']) assert.equal(screen.play(arm), 'Piano');
   }
+});
+
+test('entering the upper band plays a piano chord without requiring a right-hand pitch change', () => {
+  for (const arm of ['Right', 'Left']) {
+    const screen = room();
+    screen.setBand([0, 0, 1, 0]);
+    assert.equal(screen.play(arm), 'Harp');
+    screen.setBand([0, 0, 0, 1]);
+    assert.equal(screen.play(arm), 'Piano');
+    assert.equal(screen.play(arm), undefined, 'holding the band does not repeat chords each frame');
+  }
+});
+
+test('band entry waits for Piano to become dominant and retries after the chord cooldown', () => {
+  const screen = room();
+  screen.setBand([0, 0, 1, 0]); screen.play('Right');
+  screen.setBand([0, 0, 0.8, 0.2]);
+  assert.equal(screen.play('Right'), undefined, 'do not trigger a whisper at the start of the crossfade');
+  screen.allowPiano(false); screen.setBand([0, 0, 0.4, 0.6]);
+  assert.equal(screen.play('Right'), undefined);
+  screen.allowPiano(true);
+  assert.equal(screen.play('Right'), 'Piano', 'a cooldown must not swallow the band-entry chord');
+  assert.equal(screen.play('Right'), undefined);
 });
 
 test('Piano is selected and acknowledged as a normal instrument over the remote protocol', t => {
