@@ -5,7 +5,7 @@
 <p>Offline renders, no camera or speakers needed.</p>
 <pre id="results">Rendering…</pre>
 <script type="module">
-import { SoftSubBass, subMidi, pianoVoicing, AcousticPiano } from '../room-sound.js';
+import { SoftSubBass, subMidi, pianoVoicing, feltChord } from '../room-sound.js';
 const results = [];
 function check(value, message) { results.push({ passed: !!value, message }); if (!value) throw new Error(message); }
 function rms(data, from = 0, to = data.length) {
@@ -76,14 +76,15 @@ window.done = (async () => {
     check(bassPeak < 0.5, `Root changes retain headroom (peak ${bassPeak.toFixed(3)})`);
     check(changes.voices.size === 1, 'Finished bass voices are cleaned up after chord changes');
 
-    const pianoCtx = context(8), keyboard = new AcousticPiano(pianoCtx);
-    await keyboard.load();
-    keyboard.chord(pianoCtx.destination, 65, upper, 0.8, 0.2);
+    const pianoCtx = context(8), noise = pianoCtx.createBuffer(1, rate, rate);
+    const noiseData = noise.getChannelData(0);
+    for (let i = 0; i < noiseData.length; i++) noiseData[i] = Math.sin(i * 151.23) * 0.5;
+    feltChord(pianoCtx, pianoCtx.destination, noise, 65, upper, 0.8, 0.2);
     const piano = await output(pianoCtx);
     let peak = 0; for (const sample of piano) peak = Math.max(peak, Math.abs(sample));
     check(rms(piano, rate / 4, rate) > 0.01, 'Piano chord is audible');
     check(peak < 0.9, `Four piano notes leave headroom (peak ${peak.toFixed(3)})`);
-    check(rms(piano, 7 * rate) === 0, 'Recorded piano keys stop after the release');
+    check(rms(piano, 6 * rate) === 0, 'Piano voice and hammer stop after the release');
     document.title = 'PASS — Room sound checks';
   } catch (error) {
     results.push({ passed: false, message: error.stack || String(error) });

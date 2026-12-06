@@ -82,7 +82,7 @@
 
 <script type="module">
 import { CONFIG as CFG } from './config.js';   // every mapping and threshold lives there
-import { SoftSubBass, AcousticPiano } from './room-sound.js?v=filtered-piano-1';
+import { SoftSubBass, feltChord } from './room-sound.js';
 import { controlChannel, RoomHost } from './room-control.js';
 const $ = id => document.getElementById(id);
 const video = $('video'), glc = $('gl'), ui = $('ui'), g = ui.getContext('2d'), hud = $('hud');
@@ -304,11 +304,10 @@ function pickBand(h) {   // a border only counts once the hand is past it by the
 const mixWeights = () => soundMode ? ZONES.map((_, i) => +(i === soundMode - 1)) : band.w;
 
 // ---------- audio ----------
-let ctx, master, analyser, wave, delayIn, reverbIn, padBus, padTone, noiseBuf, dropFilter, sfx, rumble, subBass, piano;
+let ctx, master, analyser, wave, delayIn, reverbIn, padBus, padTone, noiseBuf, dropFilter, sfx, rumble, subBass;
 function initAudio() {
   const AC = window.AudioContext || window.webkitAudioContext;
   ctx = new AC({ latencyHint: 'interactive' });
-  piano = new AcousticPiano(ctx);
   master = ctx.createGain(); master.gain.value = 0.8;
   const comp = ctx.createDynamicsCompressor();
   analyser = ctx.createAnalyser(); analyser.fftSize = 512;
@@ -479,7 +478,7 @@ function pluckPianoChord(f, dest, vel) {
   pianoLast.set(dest, t);
   const anchor = 69 + 12 * Math.log2(f / 440);
   const upper = harmony.voicing?.upper || voiceChord(CHORDS.I, null).upper;
-  piano.chord(dest, anchor, upper, vel, t);
+  feltChord(ctx, dest, noiseBuf, anchor, upper, vel, t);
 }
 
 // One voice per arm. Every zone's instrument for this arm can sound at once, weighted by where you stand,
@@ -1892,10 +1891,6 @@ async function start(chosen, camName) {
       // Never wait on this: without a tap or key press the browser may keep audio suspended (see unlockAudio).
       ctx.resume().catch(() => {});
       players.forEach(giveVoices);
-    }
-    if (role !== 'cam') {
-      msg.textContent = 'Loading piano…';
-      await piano.load();
     }
     if (role === 'solo' || role === 'cam') {
       msg.textContent = 'Requesting camera…';
