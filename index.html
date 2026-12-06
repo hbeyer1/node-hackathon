@@ -514,17 +514,26 @@ const voices = {};   // 'Right' / 'Left' → ArmVoice, on the device that plays 
 // Both hands together starts a recording of what the right arm plays (height, loudness, instrument) for
 // CFG.loop.beats beats. It then repeats on a voice of its own, following the chords as they change.
 // More than CFG.loop.maxLayers loops: the oldest fades out.
-const loops = { rec: null, layers: [], together: false, togetherAt: 0, fired: false, n: 0 };
+const loops = { rec: null, layers: [], together: false, togetherAt: 0, armed: false, cleared: false, n: 0 };
+const blip = (f0, f1, gain = 0.22, len = 0.16) => { if (ctx) boom(ctx.currentTime, f0, f1, len / 2, gain, len); };
 const loopMs = () => CFG.loop.beats * BEAT_MS;
 function startLoop(now = performance.now()) {
   if (loops.rec || !ctx) return;
-  loops.rec = { t0: now, frames: [] };
+  loops.rec = { t0: now, frames: [], beat: 0 };
+  blip(660, 990);                                                // rising: recording
   ripple(W / 2, H / 2, 1.2);
+}
+function clearLoops() {   // hands held together, or the X key
+  loops.rec = null;
+  const now = performance.now();
+  for (const L of loops.layers) if (L.fadeAt == null) L.fadeAt = now - (CFG.loop.fadeS - 0.6) * 1000;   // gone in 0.6 s
+  blip(520, 130, 0.3, 0.5);
 }
 function runLoops(now) {
   const len = loopMs(), r = loops.rec;
+  if (r && now - r.t0 < len && Math.floor((now - r.t0) / BEAT_MS) > r.beat) { r.beat++; blip(1300, 1200, 0.1, 0.05); }   // a tick on each beat
   if (r && now - r.t0 >= len) {
-    loops.rec = null;
+    loops.rec = null; blip(990, 660);                            // falling: done, it now repeats
     if (r.frames.some(f => f.l > 0.05)) {                      // a silent take adds nothing
       loops.layers.push({ frames: r.frames, t0: now, i: 0, voice: new ArmVoice('Right'), fadeAt: null, pan: [-0.5, 0.5, -0.2, 0.2][loops.n++ % 4] });
       const live = loops.layers.filter(l => l.fadeAt == null);
@@ -575,13 +584,31 @@ const cams = {};   // phone name → its latest view: { pose: { kp, vw, vh, fov 
 const person = { armsAt: 0, steer: 'room', present: false, z: LEN / 8, y: WID / 2, seenAt: 0, primary: null, fig: null,
                  fz: new OneEuro(0.6, 0.4), fy: new OneEuro(0.6, 0.4) };
 const mkArm = () => ({ pitch: 0.4, level: 0, target: 0, motion: 0, side: 0.5, t: 0, px: null, py: null, pt: 0,
-                       fx: new OneEuro(1.2, 0.4), fy: new OneEuro(1.2, 0.4), fh: new OneEuro(1.5, 0.3) });
+                       fx: new OneEuro(...CFG.smooth.arm), fy: new OneEuro(...CFG.smooth.arm), fh: new OneEuro(...CFG.smooth.arm) });
 const arms = { Right: mkArm(), Left: mkArm() };
 const tap = { down: false, lat: 0.5, x: 0, y: 0, t: 0 };
 const amb = { on: false, z: null, y: 0, speed: 0, walk: 0, rip: 0 };   // walking around with still arms
-const mkLeg = () => ({ joint: -1, px: 0, py: 0, pt: 0, speed: 0, fx: new OneEuro(2, 0.5), fy: new OneEuro(2, 0.5) });
+const mkLeg = () => ({ joint: -1, x: 0, y: 0, rx: 0, ry: 0, pt: 0, speed: 0, fx: new OneEuro(3, 1), fy: new OneEuro(3, 1) });
 const legs = { Right: mkLeg(), Left: mkLeg() };
-const body = { kickAt: -1e9, hitAt: -1e9, crouchAt: 0, crouched: false, depth: 0, stand: 0, legSpeed: 0, fl: new OneEuro(1.5, 0.3) };
+const body = { kickAt: -1e9, hitAt: -1e9, crouchAt: 0, crouched: false, depth: 0, stand: 0, reach: 0, kickOut: false, outAt: 0,
+               baseY: null, torsoRef: 0, pt: 0, fl: new OneEuro(1.5, 0.3) };
+// The body's own frame (hips, shoulders, torso length) and the figure on screen are smoothed too: every arm
+// and leg measure is taken against them, so their jitter would show up in all of them.
+const E = a => new OneEuro(...a);
+const frame0 = { hx: E(CFG.smooth.body), hy: E(CFG.smooth.body), sx: E(CFG.smooth.body), sy: E(CFG.smooth.body), t: E(CFG.smooth.torso), T: 0 };
+const figF = KP.map(() => ({ x: E(CFG.smooth.figure), y: E(CFG.smooth.figure), px: 0, py: 0 }));
+const seenAt = KP.map(() => -1e9);
+// A joint counts as seen above SEEN, and for a short while after at half that, so it doesn't flicker in and out.
+function seen(k, i, now, min = SEEN) {
+  if (k[i].v >= min) { seenAt[i] = now; return true; }
+  return k[i].v >= min / 2 && now - seenAt[i] < CFG.tracking.holdMs;
+}
+function resetBody() {
+  for (const f of [frame0.hx, frame0.hy, frame0.sx, frame0.sy, frame0.t]) f.reset();
+  frame0.T = 0; body.baseY = null; body.torsoRef = 0; body.stand = 0; body.kickOut = false;
+  for (const f of figF) { f.x.reset(); f.y.reset(); }
+  for (const l of Object.values(legs)) l.joint = -1;
+}
 let lastTrack = 0;
 window.music = { amb, loops, body, legs, harmony, person, arms, cams, voices, band, CFG, zoneWeights, CHORDS, chordPcs }; // for tests and the console
 
@@ -663,6 +690,7 @@ function track(now, from) {
   if ((best?.name ?? null) !== person.primary) {
     person.primary = best?.name ?? null;
     for (const a of Object.values(arms)) { a.px = null; a.fx.reset(); a.fy.reset(); a.fh.reset(); }
+    resetBody();
   }
   if (!best) { arms.Left.target = 0; if (!tap.down) arms.Right.target = 0; if (body.crouched && !keyCrouch) crouchEnd(false); }
   else if (from === best.name) readArms(best, now);
@@ -672,21 +700,31 @@ function track(now, from) {
 // Arm height → note, arm speed → loudness. Both are measured against the body (in torso lengths from the
 // hips), so they don't change with distance to the phone, and walking around doesn't count as moving.
 function readArms(c, now) {
-  const k = c.pose.kp, sh = mid(k[L_SH], k[R_SH]), hip = mid(k[L_HIP], k[R_HIP]);
-  const torso = Math.max(dist(sh, hip), 1), ts = now / 1000, mirror = c.name === 'front' ? -1 : 1;
-  // the figure on screen: seen from the front it is mirrored, like a mirror
-  person.fig = k.map(p => ({ x: (p.x - hip.x) / torso * mirror, y: (p.y - hip.y) / torso, v: p.v }));
-  // both hands together (held a moment) starts a loop; while they are close the instrument stays as it is
-  const bothSeen = Math.min(k[L_WR].v, k[R_WR].v) >= SEEN, gap = bothSeen ? dist(k[L_WR], k[R_WR]) / torso : 9;
-  const tog = gap < CFG.loop.together;
-  if (tog && !loops.together) loops.togetherAt = now;
-  if (tog && !loops.fired && now - loops.togetherAt >= CFG.loop.holdMs) { loops.fired = true; startLoop(now); }
-  if (!tog) loops.fired = false;
+  const k = c.pose.kp, ts = now / 1000, mirror = c.name === 'front' ? -1 : 1, F = frame0;
+  const shRaw = mid(k[L_SH], k[R_SH]), hipRaw = mid(k[L_HIP], k[R_HIP]);
+  const S = F.T || Math.max(dist(shRaw, hipRaw), 1);          // filter in body-sized units, whatever the distance
+  const hip = { x: F.hx.filter(hipRaw.x / S, ts) * S, y: F.hy.filter(hipRaw.y / S, ts) * S };
+  const sh = { x: F.sx.filter(shRaw.x / S, ts) * S, y: F.sy.filter(shRaw.y / S, ts) * S };
+  const torso = F.T = Math.max(F.t.filter(dist(shRaw, hipRaw), ts), 1);
+  // the figure on screen: seen from the front it is mirrored, like a mirror. A joint that is not seen stays put.
+  person.fig = k.map((p, i) => {
+    const f = figF[i];
+    if (seen(k, i, now, SEEN) || f.x.x == null) { f.px = f.x.filter((p.x - hip.x) / torso * mirror, ts); f.py = f.y.filter((p.y - hip.y) / torso, ts); }
+    return { x: f.px, y: f.py, v: p.v };
+  });
+  // Both hands together: letting go after a short hold starts a loop, holding on clears every loop.
+  // While they are close the instrument stays as it is.
+  const L = CFG.loop, bothSeen = seen(k, L_WR, now) && seen(k, R_WR, now), gap = bothSeen ? dist(k[L_WR], k[R_WR]) / torso : 9;
+  const tog = gap < L.together;
+  if (tog && !loops.together) { loops.togetherAt = now; loops.cleared = false; }
+  loops.armed = tog && !loops.cleared && now - loops.togetherAt >= L.holdMs;
+  if (tog && !loops.cleared && now - loops.togetherAt >= L.clearMs) { loops.cleared = true; clearLoops(); }
+  if (!tog && loops.together && !loops.cleared && now - loops.togetherAt >= L.holdMs) startLoop(now);
   loops.together = tog;
   for (const [name, wi] of [['Right', R_WR], ['Left', L_WR]]) {
     if (name === 'Right' && tap.down) continue;                 // touch is playing the right arm
     const a = arms[name], w = k[wi];
-    if (w.v < SEEN) { a.target = a.motion = 0; a.px = null; continue; }
+    if (!seen(k, wi, now)) { a.target = a.motion = 0; a.px = null; continue; }
     // ≈ -0.1 with the arm hanging, 1 at shoulder height, ≈ 2 straight up
     a.pitch = clamp01(a.fh.filter(((hip.y - w.y) / torso + CFG.pitch.offset) / CFG.pitch.span, ts));
     const x = a.fx.filter((w.x - hip.x) / torso, ts), y = a.fy.filter((w.y - hip.y) / torso, ts);
@@ -698,36 +736,63 @@ function readArms(c, now) {
       a.side = clamp01((Math.abs(x) - CFG.harmony.xMin) / (CFG.harmony.xMax - CFG.harmony.xMin));
     } else {                  // controls: its height picks the instrument
       a.target = CFG.bands.leftArmPlays ? a.motion : 0;
-      if (gap > CFG.loop.together * 1.6) pickBand(a.pitch);
+      if (gap > L.together * 1.6) pickBand(a.pitch);
     }
   }
-  readLegs(k, hip, torso, ts, now);
+  readLegs(k, hip, sh, torso, ts, now);
 }
 
-// Legs, measured against the hips like the arms. A fast foot = a kick on the drum. Knees that come up to the
-// hips (against how they are when standing, which is learned as you go) = a crouch.
-function readLegs(k, hip, torso, ts, now) {
-  if (Math.min(k[L_KN].v, k[R_KN].v) >= SEEN && !keyCrouch) {
-    const leg = body.fl.filter((mid(k[L_KN], k[R_KN]).y - hip.y) / torso, ts);
-    body.stand += (leg - body.stand) * (leg > body.stand ? 0.2 : 0.003);   // quick to learn standing, slow to forget
-    const depth = body.stand > 0.2 ? clamp01(1 - leg / body.stand) : 0;
-    if (!body.crouched && depth > CFG.crouch.down) crouchStart();
-    else if (body.crouched && depth < CFG.crouch.up) crouchEnd();
+// Crouch and kick.
+// Crouch: the shoulders drop against where they were a moment ago (they are the steadiest points, and seen
+// even when the legs are not). Where the knees are seen, knees coming up to the hips count as well.
+// Kick: one foot leaves its resting place against the hips while the other stays (both moving together is a
+// crouch or a jump, not a kick). It is a distance, not a speed, so a slow phone still catches it.
+function readLegs(k, hip, sh, torso, ts, now) {
+  const C = CFG.crouch, K = CFG.kick, dt = body.pt ? Math.min(0.3, ts - body.pt) : 0;
+  body.pt = ts;
+  if (!keyCrouch) {
+    if (body.baseY == null) { body.baseY = sh.y; body.torsoRef = torso; }
+    if (!body.crouched) {   // standing height: follows up at once, down slowly (walking away must not look like a crouch)
+      body.baseY += (sh.y - body.baseY) * (1 - Math.exp(-dt / (sh.y < body.baseY ? 0.25 : C.baseS)));
+      body.torsoRef += (torso - body.torsoRef) * (1 - Math.exp(-dt / 2));
+    }
+    let depth = clamp01((sh.y - body.baseY) / body.torsoRef / C.fullDrop);
+    if (seen(k, L_KN, now, K.minScore) && seen(k, R_KN, now, K.minScore)) {
+      const leg = body.fl.filter((mid(k[L_KN], k[R_KN]).y - hip.y) / torso, ts);
+      body.stand += (leg - body.stand) * (leg > body.stand ? 0.2 : 0.003);   // quick to learn standing, slow to forget
+      if (body.stand > 0.3) depth = Math.max(depth, clamp01(1 - leg / body.stand) * C.kneeWeight);
+    }
+    if (!body.crouched && depth > C.down) crouchStart();
+    else if (body.crouched && depth < C.up) crouchEnd();
+    else if (body.crouched && now - body.crouchAt > C.maxHoldS * 1000) { crouchEnd(false); body.baseY = sh.y; body.stand = 0; }
     setCrouch(depth);
   }
-  body.legSpeed = 0;
+  const e = { Right: null, Left: null }, kr = 1 - Math.exp(-dt / K.restS);
   for (const [name, an, kn] of [['Right', R_AN, R_KN], ['Left', L_AN, L_KN]]) {
-    const l = legs[name], j = k[an].v >= SEEN ? an : k[kn].v >= SEEN ? kn : -1;   // the foot, or the knee if it is hidden
-    if (j < 0) { l.joint = -1; l.speed = 0; continue; }
-    if (j !== l.joint) { l.fx.reset(); l.fy.reset(); }
+    const l = legs[name], j = seen(k, an, now, K.minScore) ? an : seen(k, kn, now, K.minScore) ? kn : -1;   // the foot, or the knee
+    if (j < 0) { l.joint = -1; continue; }
+    const fresh = j !== l.joint;
+    if (fresh) { l.fx.reset(); l.fy.reset(); }
     const x = l.fx.filter((k[j].x - hip.x) / torso, ts), y = l.fy.filter((k[j].y - hip.y) / torso, ts);
-    l.speed = j === l.joint ? Math.hypot(x - l.px, y - l.py) / Math.max(0.005, ts - l.pt) : 0;
-    Object.assign(l, { joint: j, px: x, py: y, pt: ts });
-    body.legSpeed = Math.max(body.legSpeed, l.speed);
-    if (l.speed > CFG.kick.speed && now - body.kickAt > CFG.kick.refractoryMs && body.depth < CFG.crouch.up / 2) {
-      playKick(clamp01(0.6 + 0.4 * (l.speed / CFG.kick.speed - 1)));
-      const q = figPx[j]; ripple(q.x, q.y, 1);
-    }
+    l.speed = fresh ? 0 : Math.hypot(x - l.x, y - l.y) / Math.max(0.005, dt);
+    if (fresh) { l.rx = x; l.ry = y; }
+    else if (!body.kickOut) { l.rx += (x - l.rx) * kr; l.ry += (y - l.ry) * kr; }   // the resting place follows slowly
+    Object.assign(l, { joint: j, x, y });
+    e[name] = { x: x - l.rx, y: y - l.ry, j, speed: l.speed };
+  }
+  const a = e.Right, b = e.Left, both = a && b;
+  // with both feet seen, only what one does and the other doesn't counts; with one, a crouch must not be under way
+  const reach = both ? Math.hypot(a.x - b.x, a.y - b.y) : (a || b) && body.depth < C.up / 2 ? Math.hypot((a || b).x, (a || b).y) : 0;
+  body.reach = reach;
+  if (!body.kickOut && reach > K.reach && !body.crouched && now - body.kickAt > K.refractoryMs &&
+      Math.max(a?.speed || 0, b?.speed || 0) > K.speed) {
+    body.kickOut = true; body.outAt = now;
+    const far = both ? (Math.hypot(a.x, a.y) > Math.hypot(b.x, b.y) ? a : b) : a || b;
+    playKick(clamp01(0.6 + 0.4 * (reach / K.reach - 1)));
+    ripple(figPx[far.j].x, figPx[far.j].y, 1);
+  } else if (body.kickOut && (reach < K.reach / 2 || now - body.outAt > 1200)) {
+    body.kickOut = false;
+    if (reach >= K.reach / 2) for (const l of Object.values(legs)) { l.rx = l.x; l.ry = l.y; }   // the new stance is the rest
   }
 }
 
@@ -735,7 +800,7 @@ function readLegs(k, hip, torso, ts, now) {
 function applyArm(name, now) {
   const a = arms[name], dt = a.t ? Math.min(0.2, (now - a.t) / 1000) : 0, before = a.level;
   a.t = now;
-  a.level += (a.target - a.level) * (1 - Math.exp(-dt / (a.target > a.level ? 0.06 : 0.7)));
+  a.level += (a.target - a.level) * (1 - Math.exp(-dt / (a.target > a.level ? CFG.smooth.attackS : CFG.smooth.releaseS)));
   if (before < 0.3 && a.level >= 0.3 && person.fig) { const q = figPx[name === 'Right' ? R_WR : L_WR]; ripple(q.x, q.y, 0.7); }
   if (name === 'Right' && loops.rec) loops.rec.frames.push({ t: now - loops.rec.t0, h: a.pitch, l: a.level, w: mixWeights().slice() });
   const lat = tap.down ? tap.lat : person.y / WID;
@@ -1153,13 +1218,24 @@ function drawUI() {
     g.fillText(CHORDS[harmony.key].name, W / 2, 30);
     g.textAlign = 'start';
   }
+  if (loops.armed && !loops.rec) {   // hands are together: say what letting go / holding on does
+    g.textAlign = 'center'; g.font = '700 15px system-ui, sans-serif'; g.fillStyle = '#ffb020';
+    g.fillText('Let go to record a loop · keep holding to clear all loops', W / 2, 54); g.textAlign = 'start';
+  }
   if (loops.rec || loops.layers.length) {   // recording light and one dot per loop
     const left = loops.rec ? Math.ceil((loopMs() - (performance.now() - loops.rec.t0)) / BEAT_MS) : 0;
     g.textAlign = 'center'; g.font = '600 13px system-ui, sans-serif';
-    if (loops.rec) { g.fillStyle = '#ff4d4d'; g.fillText(`● REC  ${left}`, W / 2, 54); }
+    if (loops.rec) {
+      const fr = clamp01((performance.now() - loops.rec.t0) / loopMs()), bw = Math.min(360, W * 0.6);
+      g.fillStyle = 'rgba(0,0,0,.45)'; g.fillRect(W / 2 - bw / 2 - 8, 42, bw + 16, 38);
+      g.fillStyle = '#ff4d4d'; g.font = '700 15px system-ui, sans-serif'; g.fillText(`● RECORDING – play now · ${left} beats left`, W / 2, 54);
+      g.fillStyle = 'rgba(255,255,255,.25)'; g.fillRect(W / 2 - bw / 2, 68, bw, 6);
+      g.fillStyle = '#ff4d4d'; g.fillRect(W / 2 - bw / 2, 68, bw * fr, 6);
+      g.font = '600 13px system-ui, sans-serif';
+    }
     loops.layers.forEach((L, i) => {
       g.fillStyle = L.fadeAt == null ? (dark ? 'rgba(220,230,255,.8)' : 'rgba(26,26,46,.7)') : 'rgba(128,128,128,.4)';
-      g.beginPath(); g.arc(W / 2 + (i - (loops.layers.length - 1) / 2) * 14, 74, 4, 0, Math.PI * 2); g.fill();
+      g.beginPath(); g.arc(W / 2 + (i - (loops.layers.length - 1) / 2) * 14, 92, 4, 0, Math.PI * 2); g.fill();
     });
     g.textAlign = 'start';
   }
@@ -1249,9 +1325,9 @@ function drawDebug() {
     [arms.Right.level > 0.05, 'right arm plays', (n != null ? noteName(n) + ' · ' : '') + 'move ' + pct(arms.Right.motion)],
     [arms.Left.motion > CFG.ambient.armActive, 'left hand: band', ZONES[band.idx].name + (soundMode ? ' (button fixes sound)' : '')],
     [person.steer === 'hand', 'harmony from hand', person.steer === 'hand' ? 'out ' + pct(arms.Right.side) : 'room steers'],
-    [loops.together, 'hands together', ''],
+    [loops.together, 'hands together', loops.cleared ? 'cleared' : loops.armed ? 'let go = record' : ''],
     [!!loops.rec, 'recording loop', `${loops.layers.filter(l => l.fadeAt == null).length}/${CFG.loop.maxLayers} loops`],
-    [now - body.kickAt < 250, 'kick', `leg ${body.legSpeed.toFixed(1)} of ${CFG.kick.speed}`],
+    [now - body.kickAt < 250, 'kick', `reach ${body.reach.toFixed(2)} of ${CFG.kick.reach}`],
     [body.crouched, 'crouch', `${pct(body.depth)} of ${pct(CFG.crouch.down)}`],
     [now - body.hitAt < 500, 'drop hit', ''],
     [amb.on, 'ambient walk', `${amb.speed.toFixed(1)} m/s · swell ${pct(amb.walk)}`],
@@ -1745,13 +1821,14 @@ setDebug(debugOn);
 addEventListener('keydown', e => { if (!e.repeat && e.key.toLowerCase() === CFG.debug.key) setDebug(!debugOn); });
 
 // Keys stand in for the body when testing without a camera: K = kick, hold C = crouch (release = stand up),
-// L = record a loop.
+// L = record a loop, X = clear all loops.
 let keyCrouch = false;
 addEventListener('keydown', e => {
   if (e.repeat || !ctx) return;
   const key = e.key.toLowerCase();
   if (key === 'k') playKick();
   if (key === 'l') startLoop();
+  if (key === 'x') clearLoops();
   if (key === 'c') { keyCrouch = true; crouchStart(); setCrouch(0.6); }
 });
 addEventListener('keyup', e => { if (e.key.toLowerCase() === 'c' && keyCrouch) { keyCrouch = false; crouchEnd(); } });

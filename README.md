@@ -41,11 +41,13 @@ Everything is measured against your own body (in torso lengths from the hips), s
   they get darker.
 - **Left hand height picks the instrument**, in 4 bands from low to high: Strings, Flute, Harp, Celesta. A border
   only counts once the hand is clearly past it, so it doesn't flicker. The left arm itself is silent.
-- **Both hands together** (held a moment) records a loop of what the right arm plays for 8 beats. It then repeats
-  and follows the chords. Up to 4 loops; a fifth fades the oldest out. A red REC counter shows at the top.
-- **Leg kick** plays a drum.
+- **Both hands together, then let go** records a loop of what the right arm plays for 8 beats: a rising beep
+  starts it, a tick marks each beat, a falling beep ends it, and a red bar shows the progress. It then repeats and
+  follows the chords. Up to 4 loops; a fifth fades the oldest out. **Keep the hands together** (about 2 s) to clear
+  all loops.
+- **Leg kick** plays a drum: one foot leaving its resting place while the other stays.
 - **Crouch**: going down plays a falling sweep, muffles the sound and brings up a rumble. Standing back up hits and
-  opens the sound again.
+  opens the sound again. It is read from the shoulders dropping, so it works even when the legs are not seen.
 - **Ambient**: when the arms are still for a moment, the room takes over. Where you stand across the room (left
   wall calm, right wall darker) steers the chords, walking swells the pad, and the back of the room is brighter.
 - A string pad plays the chords, a new one every 3 s, picked by a small algorithm (which chords naturally follow,
@@ -60,7 +62,7 @@ Everything is measured against your own body (in torso lengths from the hips), s
 - **Debug overlay**: the Debug button or the `D` key (or `&debug=1`) shows the tracked joints, the left hand's
   band and which gestures are firing, with the live values next to their thresholds.
 - Without a camera: touch / mouse plays the right arm (up/down = height, moving = loudness, left/right = chords),
-  `K` = kick, hold `C` = crouch, `L` = record a loop. "Sound: Room" can be switched to one fixed instrument.
+  `K` = kick, hold `C` = crouch, `L` = record a loop, `X` = clear all loops. "Sound: Room" can be switched to one fixed instrument.
 - With Stats on, the readout shows the phone (fps, inference, frame age, network) and the end-to-end latency.
 
 ## Looks

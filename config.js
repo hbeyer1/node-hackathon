@@ -16,6 +16,16 @@ export const CONFIG = {
     torsoMaxPx: 85,    // torso longer than this in the detection picture → use a smaller picture (near person)
     torsoMinPx: 38,    // …shorter than this → use a larger picture (far person)
     missFrames: 6,     // nobody found for this many frames → try the next size
+    holdMs: 400,       // a joint that drops out is still used for this long (at half confidence or better)
+  },
+  // ---- smoothing: [steadiness when still (Hz, lower = steadier, slower), quickness when moving (higher = less lag)] ----
+  smooth: {
+    arm: [1.5, 1.0],   // the wrists: note height and arm speed
+    body: [2, 1.0],    // hips and shoulders, which everything is measured against
+    torso: [0.5, 0.2], // torso length (the unit of all distances): changes slowly
+    figure: [1.5, 0.8],// the figure drawn on screen
+    attackS: 0.035,    // seconds for a note to come in once the arm moves (was 0.06)
+    releaseS: 0.7,     // …and to fade once it stops
   },
   // ---- arm movement → loudness ----
   move: {
@@ -42,24 +52,32 @@ export const CONFIG = {
   },
   // ---- leg kick → drum ----
   kick: {
-    speed: 4.5,        // foot speed against the hips (torso lengths / s) that counts as a kick
-    refractoryMs: 300, // shortest time between two kicks
+    reach: 0.4,        // how far one foot must leave its resting place, against the other foot (torso lengths)
+    speed: 1.0,        // …while moving at least this fast (torso lengths / s), so a slow shuffle doesn't count
+    minScore: 0.15,    // leg joints count from this confidence (legs are often seen worse than arms)
+    restS: 1.2,        // seconds for a new stance to become the resting place
+    refractoryMs: 250, // shortest time between two kicks
     gain: 0.9,
   },
   // ---- crouch → drop ----
   crouch: {
-    down: 0.35,        // legs this much shorter than standing (0..1) = crouched
-    up: 0.18,          // …and back above this = standing again (fires the hit)
+    down: 0.4,         // 0..1: this deep = crouched
+    up: 0.2,           // …and back above this = standing again (fires the hit)
+    fullDrop: 1.0,     // shoulders this far below standing (torso lengths) = depth 1
+    kneeWeight: 0.8,   // how much "knees up at the hips" counts when the knees are seen (0 = shoulders only)
+    baseS: 0.8,        // seconds for a lower shoulder height to become the new standing height
+    maxHoldS: 8,       // a crouch held longer than this is taken as the new standing height (no hit)
     filterHz: 350,     // how far the sound is muffled at the bottom of the crouch
     rumble: 0.5,       // loudness of the low rumble while crouched
     fallGain: 0.5,     // loudness of the falling sweep on the way down
     hitGain: 0.9,      // loudness of the hit on standing up
   },
-  // ---- both hands together → record a loop ----
+  // ---- both hands together, then let go → record a loop; keep holding → clear all loops ----
   loop: {
-    together: 0.4,     // wrists closer than this = "hands together"
-    holdMs: 250,       // …for this long starts a recording
-    beats: 8,          // length of a loop
+    together: 0.5,     // wrists closer than this = "hands together"
+    holdMs: 250,       // together for this long arms it; letting go then starts the recording
+    clearMs: 1800,     // still together after this long: all loops are cleared instead
+    beats: 8,          // length of a loop (a tick sounds on each beat while recording)
     maxLayers: 4,      // a 5th loop fades the oldest out
     fadeS: 3,          // how long that fade takes
     level: 0.8,        // playback loudness against live playing
