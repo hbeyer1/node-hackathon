@@ -47,7 +47,8 @@ Everything is measured against your own body (in torso lengths from the hips), s
   they get darker.
 - **Left hand height picks the instrument**, in 4 bands from low to high: Strings, Flute, Harp, Celesta. A border
   only counts once the hand is clearly past it, so it doesn't flicker. The left arm itself is silent.
-- **Both hands together, then let go** records a loop of what the right arm plays for 8 beats: a rising beep
+- Loop recording is **off** for now (`loop.on` in `config.js`); holding both hands together for about 2 s still
+  stops the beat. When on: **both hands together, then let go** records a loop of what the right arm plays for 8 beats: a rising beep
   starts it, a tick marks each beat, a falling beep ends it, and a red bar shows the progress. It then repeats and
   follows the chords. Up to 4 loops; a fifth fades the oldest out. **Keep the hands together** (about 2 s) to clear
   all loops.

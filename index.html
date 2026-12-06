@@ -546,7 +546,7 @@ const loops = { rec: null, layers: [], n: 0 };   // one recording at a time, of 
 const blip = (f0, f1, gain = 0.22, len = 0.16) => { if (ctx) boom(ctx.currentTime, f0, f1, len / 2, gain, len); };
 const loopMs = () => CFG.loop.beats * BEAT_MS;
 function startLoop(now = performance.now()) {
-  if (loops.rec || !ctx) return;
+  if (loops.rec || !ctx || !CFG.loop.on) return;
   loops.rec = { t0: now, frames: [], beat: 0, who: cur };
   blip(660, 990);                                                // rising: recording
   ripple(W / 2, H / 2, 1.2);
@@ -1327,7 +1327,7 @@ function drawUI() {
   }
   if (players.some(p => p.gest.armed) && !loops.rec) {   // hands are together: say what letting go / holding on does
     g.textAlign = 'center'; g.font = '700 15px system-ui, sans-serif'; g.fillStyle = '#ffb020';
-    g.fillText('Let go to record a loop · keep holding to clear all loops', W / 2, 54); g.textAlign = 'start';
+    g.fillText(CFG.loop.on ? 'Let go to record a loop · keep holding to clear all loops' : performance.now() < groove.until ? 'Keep holding to stop the beat' : '', W / 2, 54); g.textAlign = 'start';
   }
   if (loops.rec || loops.layers.length) {   // recording light and one dot per loop
     const left = loops.rec ? Math.ceil((loopMs() - (performance.now() - loops.rec.t0)) / BEAT_MS) : 0;
@@ -1434,7 +1434,7 @@ function drawDebug() {
     [arms.Right.level > 0.05, 'right arm plays', (n != null ? noteName(n) + ' · ' : '') + 'move ' + pct(arms.Right.motion)],
     [arms.Left.motion > CFG.ambient.armActive, 'left hand: band', ZONES[band.idx].name + (soundMode ? ' (button fixes sound)' : '')],
     [person.steer === 'hand', 'harmony from hand', person.steer === 'hand' ? 'out ' + pct(arms.Right.side) : 'room steers'],
-    [gest.together, 'hands together', gest.cleared ? 'cleared' : gest.armed ? 'let go = record' : ''],
+    [gest.together, 'hands together', gest.cleared ? 'cleared' : !CFG.loop.on ? 'loops are off' : gest.armed ? 'let go = record' : ''],
     [!!loops.rec, 'recording loop', `${loops.layers.filter(l => l.fadeAt == null).length}/${CFG.loop.maxLayers} loops`],
     [now - body.kickAt < 250, 'kick', `reach ${body.reach.toFixed(2)} of ${CFG.kick.reach}`],
     [now < groove.until, 'beat running', now < groove.until ? `${Math.ceil((groove.until - now) / BEAT_MS)} beats left` : 'kick to start'],

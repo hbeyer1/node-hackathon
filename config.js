@@ -90,6 +90,7 @@ export const CONFIG = {
   },
   // ---- both hands together, then let go → record a loop; keep holding → clear all loops ----
   loop: {
+    on: false,         // false = no loop recording (holding the hands together still stops the beat)
     together: 0.5,     // wrists closer than this = "hands together"
     holdMs: 250,       // together for this long arms it; letting go then starts the recording
     clearMs: 1800,     // still together after this long: all loops are cleared instead
