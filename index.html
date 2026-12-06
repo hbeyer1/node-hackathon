@@ -258,7 +258,7 @@ const LOOKS = [
   // Sonic: clean rings keep travelling out from the middle, their height following the sound as it was when
   // they left; they bend a white light seen through them. Moving arms make no waves themselves: they pull
   // the rings and the light towards them (rings, orb, refr).
-  { name: 'Sonic', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3 },
+  { name: 'Sonic', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1 },
   { name: 'Glass', liquid: true, hand: 1.0, wave: 1.0, bubble: 0, fill: 0.2, drops: 0.3 },
   { name: 'Water', liquid: true, hand: 0.3, wave: 1.7, bubble: 0, fill: 0, drops: 2.2 },
   { name: 'Pulse', liquid: true, hand: 1.0, wave: 1.2, bubble: 1, fill: 1, drops: 0 },
@@ -683,6 +683,7 @@ uniform sampler2D uSim; uniform vec2 uSimTexel;
 uniform vec4 uLook;             // hand, wave, bubble, fill
 uniform vec2 uSonic;            // central light amount, how far the waves bend what is seen through them
 uniform float uRings;           // amount of travelling rings
+uniform float uBg;              // 1 = waves run over a field of the two harmony colours instead of black
 uniform float uHist[32];        // recent loudness, newest first, 12 samples a second
 uniform vec3 uHP[2];            // each hand's pinch point and how strongly it radiates
 uniform vec4 uRip[4];           // one-off rings from notes: x, y, age, amplitude
@@ -742,6 +743,15 @@ void main() {
   vec3 col = vec3(env(g * 0.91 + q), env(g + q), env(g * 1.09 + q));
   vec3 tint = mix(uColA, uColB, 0.5 + 0.5 * sin(p.x * 2.5 + p.y * 1.7 + uTime * 0.2));
   col *= mix(vec3(0.92, 0.96, 1.), tint * 1.5, 0.25);
+  if (uBg > 0.) {
+    // the coloured field, seen through the waves (so they bend it) and lit by their slopes
+    vec2 pc = pw + g * 0.35;
+    float swirl = 0.5 + 0.5 * sin(pc.x * 3.2 + uTime * 0.31 + 1.6 * sin(pc.y * 3.7 - uTime * 0.23) + atan(pc.y, pc.x));
+    vec3 field = mix(uColA, uColB, smoothstep(0.15, 0.85, swirl));
+    field = mix(field, vec3(1.), 0.25 * exp(-dot(pc, pc) * 5.));             // lighter towards the middle
+    field *= (1. - 0.45 * smoothstep(0.35, 1.2, length(p))) * max(0.35, 1. + dot(g, vec2(-0.9, 1.1)));
+    col = field + col * 0.55;
+  }
   // milky body inside the hand, with the same colour split along its outline
   vec2 gm = vec2(dFdx(hm), dFdy(hm)) * m;
   float off = dot(gm, vec2(0.012, 0.006));
@@ -963,7 +973,7 @@ function frame(now) {
       if (!look.prog) {
         gl.uniform4f(P.u('uLook'), look.hand, simOK ? look.wave : 0, look.bubble, look.fill);
         gl.uniform2f(P.u('uSonic'), look.orb || 0, look.refr || 0);
-        gl.uniform1f(P.u('uRings'), look.rings || 0);
+        gl.uniform1f(P.u('uRings'), look.rings || 0); gl.uniform1f(P.u('uBg'), look.bg || 0);
         gl.uniform1fv(P.u('uHist[0]'), hist); gl.uniform3fv(P.u('uHP[0]'), hpBuf); gl.uniform4fv(P.u('uRip[0]'), ripBuf);
       }
     } else gl.uniform4fv(P.u('uRip[0]'), ripBuf);
