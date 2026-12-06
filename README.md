@@ -9,6 +9,31 @@ the visual looks below. Links, relative to wherever the page is hosted:
 - Computer: `?role=view&room=node`
 - Everything on one device: `?role=solo`
 - No camera, a stand-in figure plays (touch takes over): `?role=demo`
+- Phone remote (no camera or audio): `remote.html?room=node`
+
+## Phone remote
+
+Open the screen with `?role=view&room=your-room`, then use **Phone remote** to copy its link to
+another phone. The room code must match. Choose a distinctive room code rather than the shared `node`
+default; anyone with the code can control that room. Keep just one sound/visual screen open per room.
+
+The remote chooses any background and instrument, switches Bass on/off and Piano chords/Celesta,
+and adjusts bass volume from silent to the normal configured level. It stays silent and requests no camera.
+The room screen still needs one local tap/key press to allow sound; a network command cannot bypass
+the browser's audio permission.
+
+**Try without a camera:** open `?role=demo&room=your-room&stats=0` on the screen and
+`remote.html?room=your-room` on the phone. The demo plays itself while you change settings.
+Local changes on the screen also update every connected remote.
+
+Settings use the two public MQTT WebSocket relays in `config.js` independently of the optional camera
+relay. Changes are acknowledged by the screen, retried briefly, deduplicated across both routes, and
+never retained by the broker. Controls disable if the screen stops responding; reopening/reconnecting
+the remote fetches the screen's current settings rather than replaying an old slider value.
+Both devices need internet access to at least one of the same relays. A same-browser channel also
+supports trying the screen and remote in two tabs. No new server or build step is required.
+
+Protocol tests: `node --experimental-default-type=module --test tests/room-control.test.mjs`.
 - Try the new piano chords without a camera: `?role=demo&sound=piano&stats=0`
 
 ## Soft bass and piano chords

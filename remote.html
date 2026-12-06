@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#eef1f8">
+  <title>Room Remote · Hand Music</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: max(28px, env(safe-area-inset-top)) 20px max(28px, env(safe-area-inset-bottom));
+      background: #eef1f8; color: #202943; font: 16px/1.5 system-ui, sans-serif; }
+    main { max-width: 460px; margin: auto; }
+    .eyebrow { color: #5c6a86; font-size: 12px; letter-spacing: .14em; text-transform: uppercase; }
+    h1 { font-size: 34px; letter-spacing: -.04em; line-height: 1.1; margin: 8px 0 12px; }
+    p { margin: 8px 0 20px; color: #596680; font-size: 14px; }
+    #status { border-radius: 12px; padding: 12px 14px; background: #dfe5f1; font-size: 14px; }
+    #status[data-online="true"] { background: #d9eee4; color: #245640; }
+    form, fieldset { border: 0; margin: 20px 0 0; padding: 20px; border-radius: 20px; background: #fff; }
+    form { display: flex; align-items: end; gap: 10px; }
+    form label { flex: 1; min-width: 0; }
+    label { display: block; font-size: 14px; font-weight: 600; }
+    input, select, button { font: inherit; }
+    input[type="text"], select { width: 100%; min-height: 48px; border: 1px solid #ccd3e1; border-radius: 10px;
+      background: #f8f9fc; color: #202943; padding: 10px; margin-top: 8px; font-size: 16px; }
+    button { min-height: 48px; border: 0; border-radius: 10px; background: #315cc3; color: white; padding: 10px 16px; font-weight: 600; }
+    select { margin-bottom: 24px; }
+    .toggle { display: flex; align-items: center; justify-content: space-between; min-height: 52px; gap: 12px; }
+    input[type="checkbox"] { width: 24px; height: 24px; accent-color: #315cc3; }
+    input[type="range"] { width: 100%; min-height: 44px; margin: 12px 0 0; accent-color: #315cc3; }
+    .volume { margin-top: 16px; display: flex; justify-content: space-between; }
+    output { font-variant-numeric: tabular-nums; }
+    small { color: #64718a; font-size: 12px; font-weight: 400; }
+    footer { text-align: center; margin-top: 22px; color: #64718a; font-size: 13px; }
+    a { color: #315cc3; }
+    :focus-visible { outline: 3px solid #7b9ef1; outline-offset: 3px; }
+    fieldset:disabled { opacity: .55; }
+  </style>
+</head>
+<body>
+<main>
+  <div class="eyebrow">Hand Music / Remote</div>
+  <h1>The room, in your hands.</h1>
+  <p>Choose the atmosphere and shape the sound. This phone needs no camera and stays silent.</p>
+  <div id="status" role="status" aria-live="polite">Waiting for room…</div>
+  <form id="join">
+    <label for="roomCode">Room code<input id="roomCode" type="text" required maxlength="64" pattern="[A-Za-z0-9-]+" autocapitalize="none" autocomplete="off" spellcheck="false"></label>
+    <button type="submit">Join</button>
+  </form>
+  <fieldset id="controls" disabled aria-label="Room settings">
+    <label for="look">Background</label>
+    <select id="look"><option>Waiting for room</option></select>
+    <label for="sound">Instrument</label>
+    <select id="sound"><option>Waiting for room</option></select>
+    <label class="toggle" for="pianoOn"><span>Piano chords<br><small>Off switches the keys to celesta</small></span><input id="pianoOn" type="checkbox"></label>
+    <label class="toggle" for="bassOn"><span>Bass</span><input id="bassOn" type="checkbox"></label>
+    <label class="volume" for="bassVolume"><span>Bass volume</span><output id="volumeValue" for="bassVolume">100%</output></label>
+    <input id="bassVolume" type="range" min="0" max="100" step="1" value="100">
+    <small>100% is the room’s normal bass level.</small>
+  </fieldset>
+  <footer>Keep the room screen open.<br>Sound must be enabled on that screen with one tap.<br><a id="demoLink">Open a camera-free room</a></footer>
+</main>
+<script type="module">
+  import { controlChannel, RoomRemote } from './room-control.js';
+  const $ = id => document.getElementById(id);
+  const room = (new URLSearchParams(location.search).get('room') || 'node').toLowerCase().replace(/[^a-z0-9-]/g, '') || 'node';
+  $('roomCode').value = room;
+  const demo = new URL('./', location.href);
+  demo.search = new URLSearchParams({ role: 'demo', room, stats: '0' });
+  $('demoLink').href = demo.href;
+  $('demoLink').target = '_blank'; $('demoLink').rel = 'noopener';
+  $('join').onsubmit = event => {
+    event.preventDefault();
+    const url = new URL(location.href); url.searchParams.set('room', $('roomCode').value.toLowerCase()); location.href = url.href;
+  };
+  function options(select, names, value) {
+    if (JSON.stringify(names) !== select.dataset.names) {
+      select.replaceChildren(...names.map((name, index) => new Option(name, index)));
+      select.dataset.names = JSON.stringify(names);
+    }
+    select.value = value;
+  }
+  function render(state) {
+    options($('look'), state.looks, state.look); options($('sound'), state.sounds, state.sound);
+    $('bassOn').checked = state.bassOn; $('pianoOn').checked = state.pianoOn;
+    $('bassVolume').value = state.bassVolume; $('volumeValue').value = state.bassVolume + '%';
+  }
+  let remote;
+  function connect() {
+    remote = new RoomRemote(controlChannel(room), render, (message, online) => {
+      $('status').textContent = message; $('status').dataset.online = online; $('controls').disabled = !online;
+    });
+  }
+  connect();
+  for (const name of ['look', 'sound']) $(name).onchange = () => remote.change({ [name]: +$(name).value });
+  for (const name of ['bassOn', 'pianoOn']) $(name).onchange = () => remote.change({ [name]: $(name).checked });
+  // Coalesce slider movement, while the final value is always sent on release.
+  let sliderTimer;
+  $('bassVolume').oninput = () => {
+    const volume = +$('bassVolume').value;
+    $('volumeValue').value = $('bassVolume').value + '%';
+    clearTimeout(sliderTimer); sliderTimer = setTimeout(() => remote.change({ bassVolume: volume }), 100);
+  };
+  $('bassVolume').onchange = () => { clearTimeout(sliderTimer); remote.change({ bassVolume: +$('bassVolume').value }); };
+  addEventListener('pagehide', () => { clearTimeout(sliderTimer); remote.close(); });
+  addEventListener('pageshow', event => { if (event.persisted) connect(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) remote.hello(); });
+</script>
+</body>
+</html>

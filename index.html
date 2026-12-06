@@ -36,6 +36,12 @@
   body.cam #lookBtn, body.cam #debugBtn { display: none; }
   body.cam #bassBtn, body.cam #pianoBtn { display: none; }
   #bar { flex-wrap: wrap; padding: 0 8px; }
+  #remotePanel { position: fixed; bottom: 74px; left: 50%; transform: translateX(-50%); z-index: 4;
+    width: min(350px, calc(100vw - 48px)); padding: 20px; background: #f7f8fc; color: #223; border-radius: 18px;
+    box-shadow: 0 10px 50px #0004; font: 14px/1.5 system-ui, sans-serif; }
+  #remotePanel a { color: #2656bd; overflow-wrap: anywhere; }
+  #remotePanel p { margin: 8px 0; }
+  body.cam #remoteBtn { display: none; }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -50,9 +56,18 @@
   <button id="bassBtn" aria-pressed="true">Bass: on</button>
   <button id="pianoBtn" aria-pressed="true">Keys: Piano chords</button>
   <button id="lookBtn">Look: Sonic</button>
+  <button id="remoteBtn" aria-expanded="false">Phone remote</button>
   <button id="statsBtn">Stats: on</button>
   <button id="debugBtn">Debug: off</button>
 </div>
+<section id="remotePanel" class="hidden" aria-label="Connect a phone remote">
+  <strong>Control this room from another phone</strong>
+  <p>Open this link on your phone. No camera or sound needed there.</p>
+  <a id="remoteLink" target="_blank" rel="noopener"></a>
+  <p id="remoteRoom"></p>
+  <button id="copyRemote">Copy link</button>
+  <button id="closeRemote">Close</button>
+</section>
 <div id="start">
   <h1>Hand Music</h1>
   <p><b>Right hand</b> plays: height = note, out to the side = darker chords. <b>Left hand</b> height picks the
@@ -69,6 +84,7 @@
 <script type="module">
 import { CONFIG as CFG } from './config.js';   // every mapping and threshold lives there
 import { SoftSubBass, feltChord } from './room-sound.js';
+import { controlChannel, RoomHost } from './room-control.js';
 const $ = id => document.getElementById(id);
 const video = $('video'), glc = $('gl'), ui = $('ui'), g = ui.getContext('2d'), hud = $('hud');
 // role: 'cam' (a phone in the room: tracks the body, sends it), 'view' (the computer: receives every phone,
@@ -85,6 +101,7 @@ const hubId = name => `handmusic-${ROOM}-${name}`;
 const linkFor = (r, extra = '') => `${location.origin}${location.pathname}?role=${r}&room=${ROOM}${extra}`;
 const num = (k, d) => { const v = parseFloat(Q.get(k)); return Number.isFinite(v) ? v : d; };
 let bassOn = !!num('bass', +CFG.subBass.on), pianoOn = !!num('piano', +CFG.piano.on);
+let bassVolume = Math.max(0, Math.min(100, num('bassVolume', 100))), roomControl;
 const clamp01 = v => Math.max(0, Math.min(1, v));
 const lerp = (a, b, k) => a + (b - a) * k;
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -303,7 +320,7 @@ function initAudio() {
   sfx = ctx.createGain();
   master.connect(dropFilter); dropFilter.connect(comp); sfx.connect(comp); comp.connect(analyser); analyser.connect(ctx.destination);
   // The warm sub goes straight to the master: no echo or reverb to muddy the low end.
-  subBass = new SoftSubBass(ctx, master, { ...CFG.subBass, on: bassOn });
+  subBass = new SoftSubBass(ctx, master, { ...CFG.subBass, gain: CFG.subBass.gain * bassVolume / 100, on: bassOn });
 
   // long synthetic reverb tail
   const conv = ctx.createConvolver(), n = Math.floor(ctx.sampleRate * 4);
@@ -1926,6 +1943,7 @@ async function start(chosen, camName) {
     $('start').classList.add('hidden');
     if (role === 'solo' || role === 'cam') schedule();
     if (role === 'demo') startDemo();
+    if (role !== 'cam' && !roomControl) roomControl = new RoomHost(controlChannel(ROOM), roomSettings, applyRoomSettings);
     if (role !== 'cam') setInterval(conduct, 25);   // the computer with the sound picks the chords
     keepAwake();
   } catch (e) {
@@ -1981,7 +1999,7 @@ function setSound(i) {
   soundMode = (i + SOUND_MODES.length) % SOUND_MODES.length;
   $('soundBtn').textContent = 'Sound: ' + SOUND_MODES[soundMode];
 }
-$('soundBtn').onclick = () => setSound(soundMode + 1);   // Room = by where you stand, or fix one instrument
+$('soundBtn').onclick = () => { setSound(soundMode + 1); roomControl?.changed(); };   // Room = by where you stand, or fix one instrument
 function setBass(on) {
   bassOn = on; subBass?.setEnabled(on);
   $('bassBtn').textContent = 'Bass: ' + (on ? 'on' : 'off');
@@ -1997,8 +2015,8 @@ function setPiano(on) {
   $('pianoBtn').setAttribute('aria-pressed', on);
   setSound(soundMode);
 }
-$('bassBtn').onclick = () => setBass(!bassOn);
-$('pianoBtn').onclick = () => setPiano(!pianoOn);
+$('bassBtn').onclick = () => { setBass(!bassOn); roomControl?.changed(); };
+$('pianoBtn').onclick = () => { setPiano(!pianoOn); roomControl?.changed(); };
 setBass(bassOn); setPiano(pianoOn);
 const requestedSound = (Q.get('sound') || '').toLowerCase();
 const requestedMode = SOUND_MODES.findIndex(name => name.toLowerCase() === requestedSound);
@@ -2009,8 +2027,41 @@ function setLook(i) {
   $('lookBtn').textContent = 'Look: ' + LOOKS[lookIdx].name;
   document.body.classList.toggle('dark', isDark() && role !== 'cam');
 }
-$('lookBtn').onclick = () => setLook(lookIdx + 1);
+$('lookBtn').onclick = () => { setLook(lookIdx + 1); roomControl?.changed(); };
 setLook(lookIdx);
+function roomSettings() {
+  return { look: lookIdx, looks: LOOKS.map(look => look.name), sound: soundMode, sounds: SOUND_MODES,
+    bassOn, pianoOn, bassVolume };
+}
+function applyRoomSettings(patch) {
+  if ('look' in patch) setLook(patch.look);
+  if ('pianoOn' in patch) setPiano(patch.pianoOn);
+  if ('sound' in patch) setSound(patch.sound);
+  if ('bassOn' in patch) setBass(patch.bassOn);
+  if ('bassVolume' in patch) {
+    bassVolume = patch.bassVolume;
+    subBass?.setLevel(CFG.subBass.gain * bassVolume / 100);
+  }
+}
+const remoteURL = new URL('remote.html', location.href);
+remoteURL.searchParams.set('room', ROOM);
+$('remoteLink').href = remoteURL.href;
+$('remoteLink').textContent = remoteURL.href;
+$('remoteRoom').textContent = 'Room: ' + ROOM + ' · Keep this screen open.';
+function showRemote(on) {
+  $('remotePanel').classList.toggle('hidden', !on);
+  $('remoteBtn').setAttribute('aria-expanded', on);
+}
+$('remoteBtn').onclick = () => showRemote($('remotePanel').classList.contains('hidden'));
+$('closeRemote').onclick = () => showRemote(false);
+$('copyRemote').onclick = async () => {
+  try { await navigator.clipboard.writeText(remoteURL.href); $('copyRemote').textContent = 'Copied'; }
+  catch { $('copyRemote').textContent = 'Copy the link above'; }
+};
+addEventListener('pagehide', () => { roomControl?.close(); roomControl = null; });
+addEventListener('pageshow', event => {
+  if (event.persisted && role && role !== 'cam' && !roomControl) roomControl = new RoomHost(controlChannel(ROOM), roomSettings, applyRoomSettings);
+});
 $('statsBtn').onclick = () => {
   showStats = !showStats;
   $('statsBtn').textContent = 'Stats: ' + (showStats ? 'on' : 'off');
