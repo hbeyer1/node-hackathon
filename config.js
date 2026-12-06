@@ -2,7 +2,7 @@
 // Distances are in torso lengths (shoulder line to hip line), so they don't change with distance to the phone.
 // Heights run 0 (arm hanging) … ~0.5 (shoulder height) … 1 (straight up).
 export const CONFIG = {
-  build: 23,           // shown on the readouts next to the page's own number; raise both together
+  build: 24,           // shown on the readouts next to the page's own number; raise both together
   // ---- soft foundation and piano chords ----
   subBass: {
     on: true,           // a centred sub + warm, broad upper body follow each pad root; no reverb

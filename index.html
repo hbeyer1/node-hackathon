@@ -81,9 +81,9 @@
 </div>
 
 <script type="module">
-import { CONFIG as CFG } from './config.js';   // every mapping and threshold lives there
-import { SoftSubBass, feltChord } from './room-sound.js';
-import { controlChannel, RoomHost } from './room-control.js';
+import { CONFIG as CFG } from './config.js?v=24';   // every mapping and threshold lives there
+import { SoftSubBass, feltChord } from './room-sound.js?v=24';
+import { controlChannel, RoomHost } from './room-control.js?v=24';
 const $ = id => document.getElementById(id);
 const video = $('video'), glc = $('gl'), ui = $('ui'), g = ui.getContext('2d'), hud = $('hud');
 // role: 'cam' (a phone in the room: tracks the body, sends it), 'view' (the computer: receives every phone,
@@ -1692,7 +1692,7 @@ function onHubData(name, d) {
 // ---------- latency stats ----------
 // Shown at the top of every readout: the page's version and config.js's. If they differ, or are older than
 // expected, the browser is still holding an old copy.
-const BUILD = 23, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
+const BUILD = 24, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
 const stat = { fps: 0, infer: 0, age: null, frames: 0, t0: performance.now(), delegate: '-', lens: LENS };
 const ema = (old, v, k = 0.1) => old ? old + (v - old) * k : v;
 function updateHud() {
