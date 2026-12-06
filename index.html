@@ -262,6 +262,8 @@ const LOOKS = [
   // they left; they bend a white light seen through them. Moving arms make no waves themselves: they pull
   // the rings and the light towards them (rings, orb, refr).
   { name: 'Sonic', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true },
+  // Sonic figure: Sonic, with each person a slim, crisp human shape in the same glass (everyone tracked, up to six)
+  { name: 'Sonic figure', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, sil: true, figure: true, fade: 1 },
   { name: 'Glass', liquid: true, hand: 1.0, wave: 1.0, bubble: 0, fill: 0.2, drops: 0.3 },
   { name: 'Water', liquid: true, hand: 0.3, wave: 1.7, bubble: 0, fill: 0, drops: 2.2 },
   { name: 'Pulse', liquid: true, hand: 1.0, wave: 1.2, bubble: 1, fill: 1, drops: 0 },
@@ -1061,6 +1063,9 @@ void main() {
   float m = min(uRes.x, uRes.y);
   vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / m, uv = gl_FragCoord.xy / uRes;
   float h0 = handH(p, 0), h1 = handH(p, 1), hm = max(h0, h1);
+  // Figure: the body's shape comes from the drawn picture of a person instead of the stick figure. It is flat on
+  // top with a short, sharp edge, so the inside is one smooth surface and only the outline catches the light.
+  if (uSilOn > 1.5) { h0 = smoothstep(0.22, 0.78, silBlur(uv, 1.0).r); h1 = 0.; hm = h0; }
   // analytic part of the surface: the hands, plus an optional lens in the middle that breathes with the sound
   float A = (h0 * uHand[0].z + h1 * uHand[1].z) * uLook.x;
   float R = 0.15 + 0.12 * uLevel;
@@ -1121,7 +1126,7 @@ void main() {
     float Rc = 0.43 + 0.07 * uLevel;
     outc = mix(vec3(1.), outc, max(smoothstep(Rc * 1.22, Rc * 0.6, length(pw)), hm * 0.88));
   }
-  if (uSilOn > 0.) {
+  if (uSilOn > 0.5 && uSilOn < 1.5) {
     // the bodies lie under the surface: looked up through the rings' slopes, so they ripple with them
     vec2 suv = uv + g * uSilBend * m / uRes;      // how far the rings bend the outline
     float lod = 0.9 + 0.4 * uLevel;
@@ -1346,7 +1351,7 @@ const sk = SIL_PX / Math.max(W, H), sp0 = look.sil && players[0].sil;   // the s
       if (!look.prog) {
         gl.uniform4f(P.u('uLook'), look.hand, simOK ? look.wave : 0, look.bubble, look.fill);
         gl.uniform2f(P.u('uSonic'), look.orb || 0, look.refr || 0);
-        gl.uniform1i(P.u('uSil'), 1); gl.uniform1f(P.u('uSilOn'), silTexel ? 1 : 0); gl.uniform1f(P.u('uSilBend'), look.bend || 0); if (silTexel) gl.uniform2fv(P.u('uSilTexel'), silTexel);
+        gl.uniform1i(P.u('uSil'), 1); gl.uniform1f(P.u('uSilOn'), silTexel ? (look.figure ? 2 : 1) : 0); gl.uniform1f(P.u('uSilBend'), look.bend || 0); if (silTexel) gl.uniform2fv(P.u('uSilTexel'), silTexel);
         gl.uniform1f(P.u('uRings'), look.rings || 0); gl.uniform1f(P.u('uBg'), look.bg || 0);
         gl.uniform1fv(P.u('uHist[0]'), hist); gl.uniform3fv(P.u('uHP[0]'), hpBuf); gl.uniform4fv(P.u('uRip[0]'), ripBuf);
       }
@@ -1360,7 +1365,7 @@ const sk = SIL_PX / Math.max(W, H), sp0 = look.sil && players[0].sil;   // the s
 const silNow = document.createElement('canvas'), silTrail = document.createElement('canvas');
 const sn = silNow.getContext('2d'), st = silTrail.getContext('2d');
 let silTex = null;
-const SIL_PX = 512;   // long side of the bodies' picture
+const SIL_PX = 768;   // long side of the bodies' picture
 // one body from its 13 joints: head, neck, a filled torso, limbs that get thinner towards hands and feet
 function drawBody(c, q, colour) {
   const ok = i => q[i].v >= SEEN, P = i => q[i];
@@ -1371,19 +1376,19 @@ function drawBody(c, q, colour) {
   const line = (a, b, w) => { c.lineWidth = w * T; c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); c.stroke(); };
   const dot = (a, r) => { c.beginPath(); c.arc(a.x, a.y, r * T, 0, 7); c.fill(); };
   if (hipOk) {   // torso: shoulders a little wider than the hips, rounded by a thick outline
-    c.lineWidth = 0.3 * T; c.beginPath();
+    c.lineWidth = 0.13 * T; c.beginPath();
     c.moveTo(P(L_SH).x, P(L_SH).y); c.lineTo(P(R_SH).x, P(R_SH).y); c.lineTo(P(R_HIP).x, P(R_HIP).y); c.lineTo(P(L_HIP).x, P(L_HIP).y);
     c.closePath(); c.fill(); c.stroke();
-  } else line(P(L_SH), P(R_SH), 0.3);
+  } else line(P(L_SH), P(R_SH), 0.13);
   const head = ok(NOSE) ? { x: P(NOSE).x + (P(NOSE).x - sh.x) * 0.2, y: P(NOSE).y + (P(NOSE).y - sh.y) * 0.2 } : { x: sh.x, y: sh.y - 0.5 * T };
-  line(sh, head, 0.2); dot(head, 0.27);
+  line(sh, head, 0.15); dot(head, 0.18);
   for (const [s, e, w] of [[L_SH, L_EL, L_WR], [R_SH, R_EL, R_WR]]) {
-    if (ok(s) && ok(e)) line(P(s), P(e), 0.21);
-    if (ok(e) && ok(w)) { line(P(e), P(w), 0.16); dot(P(w), 0.1); }
+    if (ok(s) && ok(e)) line(P(s), P(e), 0.12);
+    if (ok(e) && ok(w)) { line(P(e), P(w), 0.095); dot(P(w), 0.065); }
   }
   for (const [h, k, a] of [[L_HIP, L_KN, L_AN], [R_HIP, R_KN, R_AN]]) {
-    if (ok(h) && ok(k)) line(P(h), P(k), 0.29);
-    if (ok(k) && ok(a)) { line(P(k), P(a), 0.21); line(P(a), { x: P(a).x + (a === L_AN ? -0.12 : 0.12) * T, y: P(a).y + 0.06 * T }, 0.15); }
+    if (ok(h) && ok(k)) line(P(h), P(k), 0.165);
+    if (ok(k) && ok(a)) { line(P(k), P(a), 0.125); line(P(a), { x: P(a).x + (a === L_AN ? -0.1 : 0.1) * T, y: P(a).y + 0.04 * T }, 0.09); }
   }
 }
 function drawSil(look) {
@@ -1395,11 +1400,11 @@ function drawSil(look) {
   const bodies = players.filter(p => p.vis > 0.02 && p.person.fig).sort((a, b) => b.person.z - a.person.z);   // far ones first
   for (const p of bodies) {
     // people stand where they are in the room: across the screen by their side-to-side place, larger when nearer
-    const near = 1 - clamp01(p.person.z / LEN), size = 0.15 + 0.13 * near;
+    const near = 1 - clamp01(p.person.z / LEN), size = (0.15 + 0.13 * near) * (look.figure ? 0.72 : 1);
     const cx = W * (0.5 + 0.36 * (p.person.y / WID * 2 - 1)), cy = H * (0.52 + 0.05 * near), S = size * Math.min(W, H);
     p.sil ||= KP.map(() => ({ x: cx, y: cy, v: 0 }));
     p.person.fig.forEach((v, i) => { const q = p.sil[i]; q.x = lerp(q.x, (cx + v.x * S) * k, 0.5); q.y = lerp(q.y, (cy + v.y * S) * k, 0.5); q.v = v.v; });
-    const shade = Math.round(255 * p.vis * (0.55 + 0.45 * near));   // far people are fainter
+    const shade = Math.round(255 * p.vis);
     drawBody(st, p.sil, `rgb(0,${shade},0)`); drawBody(sn, p.sil, `rgb(${shade},0,0)`);
   }
   sn.drawImage(silTrail, 0, 0);
