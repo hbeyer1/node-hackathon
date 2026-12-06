@@ -94,7 +94,7 @@ const clean = s => (s || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
 // 'demo' needs no camera or network: a stand-in figure plays by itself until you touch the screen.
 const wantRole = window.FORCE_ROLE || Q.get('role');
 let role = ['solo', 'cam', 'view', 'demo'].includes(wantRole) ? wantRole : null;
-const ROOM = clean(Q.get('room')) || 'node';
+const ROOM = 'node';   // one shared installation: phones and remotes join without a room-code step
 let CAM = clean(Q.get('cam')) || 'front';                                                   // this phone's name
 const CAM_NAMES = (Q.get('cams') || 'front').split(',').map(clean).filter(Boolean);  // the phones a screen listens to
 const hubId = name => `handmusic-${ROOM}-${name}`;
@@ -2044,10 +2044,9 @@ function applyRoomSettings(patch) {
   }
 }
 const remoteURL = new URL('remote.html', location.href);
-remoteURL.searchParams.set('room', ROOM);
 $('remoteLink').href = remoteURL.href;
 $('remoteLink').textContent = remoteURL.href;
-$('remoteRoom').textContent = 'Room: ' + ROOM + ' · Keep this screen open.';
+$('remoteRoom').textContent = 'Shared room: node · Keep this screen open.';
 function showRemote(on) {
   $('remotePanel').classList.toggle('hidden', !on);
   $('remoteBtn').setAttribute('aria-expanded', on);

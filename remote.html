@@ -15,14 +15,11 @@
     p { margin: 8px 0 20px; color: #596680; font-size: 14px; }
     #status { border-radius: 12px; padding: 12px 14px; background: #dfe5f1; font-size: 14px; }
     #status[data-online="true"] { background: #d9eee4; color: #245640; }
-    form, fieldset { border: 0; margin: 20px 0 0; padding: 20px; border-radius: 20px; background: #fff; }
-    form { display: flex; align-items: end; gap: 10px; }
-    form label { flex: 1; min-width: 0; }
+    fieldset { border: 0; margin: 20px 0 0; padding: 20px; border-radius: 20px; background: #fff; }
     label { display: block; font-size: 14px; font-weight: 600; }
     input, select, button { font: inherit; }
-    input[type="text"], select { width: 100%; min-height: 48px; border: 1px solid #ccd3e1; border-radius: 10px;
+    select { width: 100%; min-height: 48px; border: 1px solid #ccd3e1; border-radius: 10px;
       background: #f8f9fc; color: #202943; padding: 10px; margin-top: 8px; font-size: 16px; }
-    button { min-height: 48px; border: 0; border-radius: 10px; background: #315cc3; color: white; padding: 10px 16px; font-weight: 600; }
     select { margin-bottom: 24px; }
     .toggle { display: flex; align-items: center; justify-content: space-between; min-height: 52px; gap: 12px; }
     input[type="checkbox"] { width: 24px; height: 24px; accent-color: #315cc3; }
@@ -40,12 +37,8 @@
 <main>
   <div class="eyebrow">Hand Music / Remote</div>
   <h1>The room, in your hands.</h1>
-  <p>Choose the atmosphere and shape the sound. This phone needs no camera and stays silent.</p>
+  <p>Choose the atmosphere and shape the sound. You’re in the shared node room — no code, camera or sound needed on this phone.</p>
   <div id="status" role="status" aria-live="polite">Waiting for room…</div>
-  <form id="join">
-    <label for="roomCode">Room code<input id="roomCode" type="text" required maxlength="64" pattern="[A-Za-z0-9-]+" autocapitalize="none" autocomplete="off" spellcheck="false"></label>
-    <button type="submit">Join</button>
-  </form>
   <fieldset id="controls" disabled aria-label="Room settings">
     <label for="look">Background</label>
     <select id="look"><option>Waiting for room</option></select>
@@ -62,16 +55,11 @@
 <script type="module">
   import { controlChannel, RoomRemote } from './room-control.js';
   const $ = id => document.getElementById(id);
-  const room = (new URLSearchParams(location.search).get('room') || 'node').toLowerCase().replace(/[^a-z0-9-]/g, '') || 'node';
-  $('roomCode').value = room;
+  const room = 'node';
   const demo = new URL('./', location.href);
-  demo.search = new URLSearchParams({ role: 'demo', room, stats: '0' });
+  demo.search = new URLSearchParams({ role: 'demo', stats: '0' });
   $('demoLink').href = demo.href;
   $('demoLink').target = '_blank'; $('demoLink').rel = 'noopener';
-  $('join').onsubmit = event => {
-    event.preventDefault();
-    const url = new URL(location.href); url.searchParams.set('room', $('roomCode').value.toLowerCase()); location.href = url.href;
-  };
   function options(select, names, value) {
     if (JSON.stringify(names) !== select.dataset.names) {
       select.replaceChildren(...names.map((name, index) => new Option(name, index)));
