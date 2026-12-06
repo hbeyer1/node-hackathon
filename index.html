@@ -647,6 +647,7 @@ void main() {
 // which makes disturbances travel outwards as waves; uSrc adds new disturbances (fingers, notes, drops).
 const SIM_FRAG = `#version 300 es
 precision highp float;
+precision highp sampler2D;   // phones read textures at low precision by default, which rounds the waves away
 uniform sampler2D uPrev; uniform vec2 uTexel; uniform float uAspect, uDamp;
 uniform vec4 uSrc[16];          // x, y (0..1), radius, strength
 uniform vec3 uObs[14];          // x, y, radius: things standing in the water (fingertips, palms)
@@ -673,6 +674,7 @@ void main() {
 }`;
 const LIQUID_FRAG = `#version 300 es
 precision highp float;
+precision highp sampler2D;   // phones read textures at low precision by default, which rounds the waves away
 uniform vec2 uRes; uniform float uTime, uLevel;
 uniform vec4 uSeg[${NSEG * 2}];
 uniform vec3 uHand[2];
@@ -760,6 +762,7 @@ void main() {
 // where a wave field crosses zero. The simulated ripples and the hands push that field around.
 const CAUSTIC_FRAG = `#version 300 es
 precision highp float;
+precision highp sampler2D;   // phones read textures at low precision by default, which rounds the waves away
 uniform vec2 uRes; uniform float uTime, uLevel;
 uniform vec4 uSeg[${NSEG * 2}];
 uniform vec3 uHand[2];
@@ -1155,7 +1158,8 @@ function updateHud() {
   const w = mixWeights(), mix = ZONES.map((z, i) => w[i] > 0.04 ? `${z.name} ${(w[i] * 100).toFixed(0)}%` : null).filter(Boolean).join(' / ');
   const personLine = (person.present ? `person     z ${person.z.toFixed(1)} m · y ${person.y.toFixed(1)} m · arms from ${person.primary}\n`
                                      : 'person     nobody seen\n') + `sound      ${mix}${soundMode ? ' (fixed)' : ''}\n`;
-  const chordLine = `harmony    ${harmony.voicing ? CHORDS[harmony.key].name + ' · bar ' + harmony.bar : '–'} · steering ${(harmony.target * 100).toFixed(0)}%\n`;
+  const chordLine = `harmony    ${harmony.voicing ? CHORDS[harmony.key].name + ' · bar ' + harmony.bar : '–'} · steering ${(harmony.target * 100).toFixed(0)}%\n` +
+    `look       ${LOOKS[lookIdx].name} · water simulation ${simOK ? 'on' : 'not supported on this device'}\n`;
   const camLines = `camera     ${video.videoWidth}x${video.videoHeight} @ ${stat.fps.toFixed(0)} fps · ${stat.lens} · MoveNet @${DET}px\n` +
     `inference  ${stat.infer.toFixed(1)} ms (${stat.delegate})\n` +
     `frame age  ${stat.age != null ? stat.age.toFixed(0) + ' ms' : 'n/a'}\n`;
