@@ -1147,6 +1147,7 @@ function drawUI() {
   g.clearRect(0, 0, W, H);
   g.textBaseline = 'middle'; g.textAlign = 'start';
   if (role === 'cam') return drawCamOverlay();
+  if (Q.get('ui') === '0') return;
   const dark = isDark();
   if (harmony.voicing) { // the chord that is sounding
     g.textAlign = 'center'; g.font = '600 15px system-ui, sans-serif'; g.fillStyle = dark ? 'rgba(220,230,255,.55)' : 'rgba(26,26,46,.5)';
@@ -1674,7 +1675,7 @@ for (const ev of ['keydown', 'pointerdown', 'touchstart', 'click']) addEventList
 // it comes back a few seconds after the last touch.
 let lastTouch = -1e9;
 function startDemo() {
-  $('statsBtn').click();   // previews start clean
+  if (showStats) $('statsBtn').click();   // previews start clean
   setInterval(() => {
     const now = performance.now(), t = now / 1000, vw = 640, vh = 480;
     if (tap.down) lastTouch = now;
@@ -1726,6 +1727,10 @@ $('statsBtn').onclick = () => {
   $('statsBtn').textContent = 'Stats: ' + (showStats ? 'on' : 'off');
   hud.classList.toggle('hidden', !showStats);
 };
+// &stats=0 starts with the stats hidden; &ui=0 also hides the buttons and all labels (for a TV nobody can tap)
+const CLEAN = Q.get('ui') === '0';
+if ((CLEAN || Q.get('stats') === '0') && showStats) $('statsBtn').click();
+if (CLEAN) $('bar').style.display = 'none';
 
 function setDebug(on) { debugOn = on; $('debugBtn').textContent = 'Debug: ' + (on ? 'on' : 'off'); }
 $('debugBtn').onclick = () => setDebug(!debugOn);
