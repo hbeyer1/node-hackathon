@@ -256,9 +256,9 @@ function zoneWeights(z) {
 //   fill: milky white body inside the figure            drops: ambient raindrops per second
 const LOOKS = [
   // Sonic: clean rings keep travelling out from the middle, their height following the sound as it was when
-  // they left; they bend a white light seen through them. Moving arms send out their own rings, which cross
-  // and distort the main ones (rings, orb, refr).
-  { name: 'Sonic', liquid: true, hand: 0.5, wave: 0.35, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3 },
+  // they left; they bend a white light seen through them. Moving arms make no waves themselves: they pull
+  // the rings and the light towards them (rings, orb, refr).
+  { name: 'Sonic', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3 },
   { name: 'Glass', liquid: true, hand: 1.0, wave: 1.0, bubble: 0, fill: 0.2, drops: 0.3 },
   { name: 'Water', liquid: true, hand: 0.3, wave: 1.7, bubble: 0, fill: 0, drops: 2.2 },
   { name: 'Pulse', liquid: true, hand: 1.0, wave: 1.2, bubble: 1, fill: 1, drops: 0 },
@@ -714,22 +714,19 @@ void main() {
   float A = (h0 * uHand[0].z + h1 * uHand[1].z) * uLook.x;
   float R = 0.15 + 0.12 * uLevel;
   A += uLook.z * 0.9 * (1. - smoothstep(0., R, length(p)));
+  // The hands make no waves of their own: each one pulls the picture around it towards itself, like a lens,
+  // so the rings bulge and the white light stretches out to a moving hand. pw is the pulled position.
+  vec2 pw = p;
   if (uRings > 0.) {
-    // main rings: a ring at distance r left the middle r / 0.45 seconds ago and carries that moment's loudness
-    float r = length(p);
+    for (int k = 0; k < 2; k++) {
+      vec2 v = p - uHP[k].xy;
+      pw += v * uHP[k].z * 1.5 * exp(-dot(v, v) / 0.1);
+    }
+    // a ring at distance r left the middle r / 0.45 seconds ago and carries that moment's loudness
+    float r = length(pw);
     float fi = min(r / 0.45 * 12., 30.);
     float loud = mix(uHist[int(fi)], uHist[int(fi) + 1], fract(fi));
-    float W_ = (0.22 + loud) * exp(-r * 1.1) * smoothstep(0.0, 0.08, r) * sin(r * 30. - uTime * 6. + hm * 2.5);
-    // each hand radiates too; where the two sets of rings cross they reshape each other
-    for (int k = 0; k < 2; k++) {
-      float d = length(p - uHP[k].xy);
-      W_ += uHP[k].z * exp(-d * 3.2) * smoothstep(0.0, 0.05, d) * sin(d * 30. - uTime * 6.);
-    }
-    for (int i = 0; i < 4; i++) {
-      float d = length(p - uRip[i].xy) - uRip[i].z * 0.5;
-      W_ += sin(d * 30.) * exp(-uRip[i].z * 1.6) * smoothstep(0.25, 0., abs(d)) * uRip[i].w * 0.6;
-    }
-    A += W_ * uRings * 0.22;
+    A += (0.22 + loud) * exp(-r * 1.1) * smoothstep(0.0, 0.1, r) * sin(r * 13. - uTime * 3.2 + hm * 1.5) * uRings * 1.0;
   }
   vec2 gA = vec2(dFdx(A), dFdy(A)) * m;
   // simulated waves
@@ -752,7 +749,7 @@ void main() {
   col = mix(col, vec3(0.9, 0.94, 1.) * (0.7 + 0.5 * col), body * uLook.w * 0.85);
   // the white light in the middle, seen through the waves
   float Ro = 0.12 + 0.08 * uLevel;
-  vec3 orb = smoothstep(Ro, Ro * 0.65, vec3(length(p + g * kk.r), length(p + g * kk.g), length(p + g * kk.b)));
+  vec3 orb = smoothstep(Ro, Ro * 0.65, vec3(length(pw + g * kk.r), length(pw + g * kk.g), length(pw + g * kk.b)));
   col = max(col, orb * 0.97 * uSonic.x);
   // faint glow under the surface so it never goes completely dead
   col += vec3(0.015, 0.03, 0.08) * hm * uLook.x;
@@ -927,7 +924,7 @@ function frame(now) {
     if (on && pv) { const sp = Math.hypot(q.x - pv.x, q.y - pv.y) / m; if (sp > 0.002) splash(q.x, q.y, 0.022, Math.min(sp * 5, 0.35) * (look.rings ? 0.4 : 1)); }
     wristPrev[hi] = on ? { x: q.x, y: q.y } : null;
     const [gx, gy] = toGL(q.x, q.y);
-    hpBuf.set([gx, gy, on ? bodyVis * (0.12 + 0.88 * arms[k].level) : 0], hi * 3);
+    hpBuf.set([gx, gy, on ? bodyVis * (0.25 + 0.75 * arms[k].level) : 0], hi * 3);
   });
   if (tap.down) {   // playing by touch: the finger is the right hand
     splash(tap.x, tap.y, 0.02, 0.2);
