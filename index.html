@@ -495,6 +495,10 @@ class ArmVoice {
     h.oscs.forEach(({ o, mult }) => o.frequency.setTargetAtTime(f * mult, t, inst.glide));
     h.band?.frequency.setTargetAtTime(f * 2, t, inst.glide);
   }
+  dispose() {   // a loop layer that has faded out
+    this.parts.forEach(p => { if (p.held) this.stop(p.held); p.held = null; });
+    setTimeout(() => { this.out.disconnect(); this.send.disconnect(); this.lfo.stop(); }, 1000);
+  }
   stop(h) {
     const t = ctx.currentTime;
     h.amp.gain.setTargetAtTime(0, t, 0.05);
@@ -503,6 +507,39 @@ class ArmVoice {
   }
 }
 const voices = {};   // 'Right' / 'Left' → ArmVoice, on the device that plays the sound
+
+// ---------- loops ----------
+// Both hands together starts a recording of what the right arm plays (height, loudness, instrument) for
+// CFG.loop.beats beats. It then repeats on a voice of its own, following the chords as they change.
+// More than CFG.loop.maxLayers loops: the oldest fades out.
+const loops = { rec: null, layers: [], together: false, togetherAt: 0, fired: false, n: 0 };
+const loopMs = () => CFG.loop.beats * BEAT_MS;
+function startLoop(now = performance.now()) {
+  if (loops.rec || !ctx) return;
+  loops.rec = { t0: now, frames: [] };
+  ripple(W / 2, H / 2, 1.2);
+}
+function runLoops(now) {
+  const len = loopMs(), r = loops.rec;
+  if (r && now - r.t0 >= len) {
+    loops.rec = null;
+    if (r.frames.some(f => f.l > 0.05)) {                      // a silent take adds nothing
+      loops.layers.push({ frames: r.frames, t0: now, i: 0, voice: new ArmVoice('Right'), fadeAt: null, pan: [-0.5, 0.5, -0.2, 0.2][loops.n++ % 4] });
+      const live = loops.layers.filter(l => l.fadeAt == null);
+      if (live.length > CFG.loop.maxLayers) live[0].fadeAt = now;
+    }
+  }
+  loops.layers = loops.layers.filter(L => {
+    const gain = L.fadeAt == null ? 1 : 1 - (now - L.fadeAt) / (CFG.loop.fadeS * 1000);
+    if (gain <= 0) { L.voice.dispose(); return false; }
+    const pos = (now - L.t0) % len;
+    if (pos < L.frames[L.i].t) L.i = 0;                        // back at the start
+    while (L.i < L.frames.length - 1 && L.frames[L.i + 1].t <= pos) L.i++;
+    const f = L.frames[L.i];
+    L.voice.update(f.h, f.l * gain * CFG.loop.level, f.w, L.pan);
+    return true;
+  });
+}
 
 // ---------- body tracking: from each phone's skeleton to one person in the room ----------
 // A phone sends 13 body keypoints in its own camera image. The computer combines the phones: where the
@@ -543,7 +580,7 @@ const mkLeg = () => ({ joint: -1, px: 0, py: 0, pt: 0, speed: 0, fx: new OneEuro
 const legs = { Right: mkLeg(), Left: mkLeg() };
 const body = { kickAt: -1e9, hitAt: -1e9, crouchAt: 0, crouched: false, depth: 0, stand: 0, legSpeed: 0, fl: new OneEuro(1.5, 0.3) };
 let lastTrack = 0;
-window.music = { body, legs, harmony, person, arms, cams, voices, band, CFG, zoneWeights, CHORDS, chordPcs }; // for tests and the console
+window.music = { loops, body, legs, harmony, person, arms, cams, voices, band, CFG, zoneWeights, CHORDS, chordPcs }; // for tests and the console
 
 // A phone's frame arrives (or the local camera's, in solo mode).
 // msg: { vw, vh, fov, l: [x, y, visibility] × 13 in 0..1 image coordinates, or null when nobody is seen }
@@ -636,6 +673,13 @@ function readArms(c, now) {
   const torso = Math.max(dist(sh, hip), 1), ts = now / 1000, mirror = c.name === 'front' ? -1 : 1;
   // the figure on screen: seen from the front it is mirrored, like a mirror
   person.fig = k.map(p => ({ x: (p.x - hip.x) / torso * mirror, y: (p.y - hip.y) / torso, v: p.v }));
+  // both hands together (held a moment) starts a loop; while they are close the instrument stays as it is
+  const bothSeen = Math.min(k[L_WR].v, k[R_WR].v) >= SEEN, gap = bothSeen ? dist(k[L_WR], k[R_WR]) / torso : 9;
+  const tog = gap < CFG.loop.together;
+  if (tog && !loops.together) loops.togetherAt = now;
+  if (tog && !loops.fired && now - loops.togetherAt >= CFG.loop.holdMs) { loops.fired = true; startLoop(now); }
+  if (!tog) loops.fired = false;
+  loops.together = tog;
   for (const [name, wi] of [['Right', R_WR], ['Left', L_WR]]) {
     if (name === 'Right' && tap.down) continue;                 // touch is playing the right arm
     const a = arms[name], w = k[wi];
@@ -651,7 +695,7 @@ function readArms(c, now) {
       a.side = clamp01((Math.abs(x) - CFG.harmony.xMin) / (CFG.harmony.xMax - CFG.harmony.xMin));
     } else {                  // controls: its height picks the instrument
       a.target = CFG.bands.leftArmPlays ? a.motion : 0;
-      pickBand(a.pitch);
+      if (gap > CFG.loop.together * 1.6) pickBand(a.pitch);
     }
   }
   readLegs(k, hip, torso, ts, now);
@@ -690,6 +734,7 @@ function applyArm(name, now) {
   a.t = now;
   a.level += (a.target - a.level) * (1 - Math.exp(-dt / (a.target > a.level ? 0.06 : 0.7)));
   if (before < 0.3 && a.level >= 0.3 && person.fig) { const q = figPx[name === 'Right' ? R_WR : L_WR]; ripple(q.x, q.y, 0.7); }
+  if (name === 'Right' && loops.rec) loops.rec.frames.push({ t: now - loops.rec.t0, h: a.pitch, l: a.level, w: mixWeights().slice() });
   const lat = tap.down ? tap.lat : person.y / WID;
   voices[name]?.update(a.pitch, a.level, mixWeights(), Math.max(-1, Math.min(1, (lat * 2 - 1) * 0.6 + (name === 'Right' ? 0.2 : -0.2))));
 }
@@ -1088,6 +1133,16 @@ function drawUI() {
     g.fillText(CHORDS[harmony.key].name, W / 2, 30);
     g.textAlign = 'start';
   }
+  if (loops.rec || loops.layers.length) {   // recording light and one dot per loop
+    const left = loops.rec ? Math.ceil((loopMs() - (performance.now() - loops.rec.t0)) / BEAT_MS) : 0;
+    g.textAlign = 'center'; g.font = '600 13px system-ui, sans-serif';
+    if (loops.rec) { g.fillStyle = '#ff4d4d'; g.fillText(`● REC  ${left}`, W / 2, 54); }
+    loops.layers.forEach((L, i) => {
+      g.fillStyle = L.fadeAt == null ? (dark ? 'rgba(220,230,255,.8)' : 'rgba(26,26,46,.7)') : 'rgba(128,128,128,.4)';
+      g.beginPath(); g.arc(W / 2 + (i - (loops.layers.length - 1) / 2) * 14, 74, 4, 0, Math.PI * 2); g.fill();
+    });
+    g.textAlign = 'start';
+  }
   if (person.fig && bodyVis > 0.5) [['Right', R_WR], ['Left', L_WR]].forEach(([k, wi]) => { // notes at the moving hands
     const n = voices[k]?.mainNote(), q = figPx[wi];
     if (arms[k].level < 0.12 || n == null) return;
@@ -1171,6 +1226,7 @@ function conduct() {
   if (tap.down) harmony.target = tap.lat;
   else if (person.present) harmony.target = lerp(harmony.target, person.steer === 'hand' ? arms.Right.side : clamp01(person.y / WID), glide(CFG.harmony.smoothS));
   else harmony.target = lerp(harmony.target, 0.1, 0.002);
+  runLoops(now);
   const kb = glide(CFG.bands.blendS);                          // crossfade to the left hand's instrument
   band.w = band.w.map((w, i) => w + ((i === band.idx) - w) * kb);
   if (now < nextBeatAt) return;
@@ -1522,12 +1578,14 @@ $('statsBtn').onclick = () => {
   hud.classList.toggle('hidden', !showStats);
 };
 
-// Keys stand in for the body when testing without a camera: K = kick, hold C = crouch (release = stand up).
+// Keys stand in for the body when testing without a camera: K = kick, hold C = crouch (release = stand up),
+// L = record a loop.
 let keyCrouch = false;
 addEventListener('keydown', e => {
   if (e.repeat || !ctx) return;
   const key = e.key.toLowerCase();
   if (key === 'k') playKick();
+  if (key === 'l') startLoop();
   if (key === 'c') { keyCrouch = true; crouchStart(); setCrouch(0.6); }
 });
 addEventListener('keyup', e => { if (e.key.toLowerCase() === 'c' && keyCrouch) { keyCrouch = false; crouchEnd(); } });
