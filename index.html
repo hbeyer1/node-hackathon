@@ -47,6 +47,7 @@
 <div id="bar">
   <button id="soundBtn">Sound: Room</button>
   <button id="lookBtn">Look: Sonic</button>
+  <button id="figBtn">Figure: Soft</button>
   <button id="statsBtn">Stats: on</button>
   <button id="debugBtn">Debug: off</button>
 </div>
@@ -257,6 +258,18 @@ function zoneWeights(z) {
 // disturb, lit with glassy reflections whose colours split at the edges. Orb is the earlier light look.
 //   hand: how strongly the body shape itself bulges   wave: water-wave gain   bubble: central lens
 //   fill: milky white body inside the figure            drops: ambient raindrops per second
+// Ways to draw the people, switched with the Figure button or &fig=name. hand/fill scale the look's own
+// values (how much the body bulges the surface, how milky it is); mode picks an extra drawing in the shader.
+const FIGS = [
+  { name: 'Soft',  hand: 1, fill: 1,   mode: 0, mask: 1 },   // faint rounded glass
+  { name: 'Glass', hand: 7, fill: 1.6, mode: 0, mask: 1 },   // strong, shiny, like liquid chrome
+  { name: 'Glow',  hand: 0, fill: 0,   mode: 1, mask: 1 },   // a body of white light
+  { name: 'Shade', hand: 0, fill: 0,   mode: 2, mask: 1 },   // a deeper tone of the colours behind it
+  { name: 'Lens',  hand: 0, fill: 0,   mode: 3, mask: 0 },   // clear: only bends the colours behind it
+  { name: 'Line',  hand: 0, fill: 0,   mode: 4, mask: 0 },   // only a soft outline
+  { name: 'None',  hand: 0, fill: 0,   mode: 0, mask: 0 },   // invisible: you only see what the arms do to the waves
+];
+let figIdx = Math.max(0, FIGS.findIndex(x => x.name.toLowerCase() === (new URLSearchParams(location.search).get('fig') || '').toLowerCase()));
 const LOOKS = [
   // Sonic: clean rings keep travelling out from the middle, their height following the sound as it was when
   // they left; they bend a white light seen through them. Moving arms make no waves themselves: they pull
@@ -1019,6 +1032,7 @@ uniform sampler2D uSim; uniform vec2 uSimTexel;
 uniform vec4 uLook;             // hand, wave, bubble, fill
 uniform vec2 uSonic;            // central light amount, how far the waves bend what is seen through them
 uniform float uRings;           // amount of travelling rings
+uniform vec2 uFig;              // how the figure is drawn (style number), and how much it shows outside the circle
 uniform float uBg;              // 1 = waves run over a field of the two harmony colours instead of black
 uniform float uHist[32];        // recent loudness, newest first, 12 samples a second
 uniform vec3 uHP[2];            // each hand's pinch point and how strongly it radiates
@@ -1057,6 +1071,8 @@ void main() {
   // The hands make no waves of their own: each one pulls the picture around it towards itself, like a lens,
   // so the rings bulge and the white light stretches out to a moving hand. pw is the pulled position.
   vec2 pw = p;
+  vec2 gmE = vec2(dFdx(hm), dFdy(hm)) * m;
+  if (uFig.x == 3.) pw -= gmE * 0.014;          // Lens: the figure is clear and bends what lies behind it
   if (uRings > 0.) {
     for (int k = 0; k < 2; k++) {
       vec2 v = p - uHP[k].xy;
@@ -1108,7 +1124,16 @@ void main() {
     // the colour is a soft-edged circle on a white page; it swells with the sound, hands pull its edge, and
     // the figure stays visible where it reaches outside
     float Rc = 0.43 + 0.07 * uLevel;
-    outc = mix(vec3(1.), outc, max(smoothstep(Rc * 1.22, Rc * 0.6, length(pw)), hm * 0.6));
+    outc = mix(vec3(1.), outc, max(smoothstep(Rc * 1.22, Rc * 0.6, length(pw)), hm * 0.6 * uFig.y));
+  }
+  // other ways to draw the figure, all from the same soft shape
+  float fs = smoothstep(0.05, 0.9, hm);
+  if (uFig.x == 1.) outc = mix(outc, vec3(1.), fs * 0.85);                                   // Glow: a body of light
+  if (uFig.x == 2.) outc = mix(outc, outc * (0.3 + 0.55 * tint), fs * 0.9);                  // Shade: a deeper tone of the colours
+  if (uFig.x == 3.) outc += 0.07 * smoothstep(6., 16., length(gmE)) * (1. - outc);           // Lens: a faint bright edge
+  if (uFig.x == 4.) {                                                                        // Line: only a soft outline
+    vec3 ln = exp(-pow((hm + vec3(-0.03, 0., 0.03) - 0.4) / 0.07, vec3(2.)));
+    outc = mix(outc, vec3(1.), ln * 0.9);
   }
   o = vec4(outc, 1.);
 }`;
@@ -1320,7 +1345,9 @@ function frame(now) {
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, simOK ? simTex[simCur] : null);
       gl.uniform1i(P.u('uSim'), 0); gl.uniform2f(P.u('uSimTexel'), 1 / (simW || 1), 1 / (simH || 1));
       if (!look.prog) {
-        gl.uniform4f(P.u('uLook'), look.hand, simOK ? look.wave : 0, look.bubble, look.fill);
+        const fg = FIGS[figIdx];
+        gl.uniform4f(P.u('uLook'), look.hand * fg.hand, simOK ? look.wave : 0, look.bubble, Math.min(1, look.fill * fg.fill));
+        gl.uniform2f(P.u('uFig'), fg.mode, fg.mask);
         gl.uniform2f(P.u('uSonic'), look.orb || 0, look.refr || 0);
         gl.uniform1f(P.u('uRings'), look.rings || 0); gl.uniform1f(P.u('uBg'), look.bg || 0);
         gl.uniform1fv(P.u('uHist[0]'), hist); gl.uniform3fv(P.u('uHP[0]'), hpBuf); gl.uniform4fv(P.u('uRip[0]'), ripBuf);
@@ -1951,6 +1978,8 @@ function setLook(i) {
   document.body.classList.toggle('dark', isDark() && role !== 'cam');
 }
 $('lookBtn').onclick = () => setLook(lookIdx + 1);
+$('figBtn').onclick = () => { figIdx = (figIdx + 1) % FIGS.length; $('figBtn').textContent = 'Figure: ' + FIGS[figIdx].name; };
+$('figBtn').textContent = 'Figure: ' + FIGS[figIdx].name;
 setLook(lookIdx);
 $('statsBtn').onclick = () => {
   showStats = !showStats;
