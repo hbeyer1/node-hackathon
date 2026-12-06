@@ -293,6 +293,8 @@ const LOOKS = [
   { name: 'Orb', liquid: false },
   // Melt: every person is a soft white figure that keeps dripping downwards and hazing upwards, coloured by density
   { name: 'Melt', liquid: true, prog: 'melt', melt: true, scale: 1.5 },
+  // the wavy melt figure in front of the Sonic rings and colours
+  { name: 'Sonic melt', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, melt: true, wob: 0.6, scale: 1.5 },
   { name: 'Melt wavy', liquid: true, prog: 'melt', melt: true, wob: 0.6, scale: 1.5 },   // no falling, but the figure sways
   { name: 'Melt original', liquid: true, prog: 'melt', melt: true, orig: true, scale: 1.5 },   // falls and wobbles
 ];
@@ -1244,7 +1246,7 @@ void main(){
 }`;
 const MELT_FRAG = `#version 300 es
 precision highp float;
-uniform sampler2D uBuf, uMask; uniform vec2 uRes; uniform float uTime, uOrig;
+uniform sampler2D uBuf, uMask; uniform vec2 uRes; uniform float uTime, uOrig, uOver;
 out vec4 o;
 float h3(vec3 p){ return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
 float n3(vec3 p){ vec3 i = floor(p), f = fract(p); f = f*f*(3.-2.*f);
@@ -1270,12 +1272,13 @@ void main(){
   float d = dens(uv + uOrig * wob * vec2(0.088, 0.029));
   d *= smoothstep(0.01, 0.09, uv.y);                                        // fades out into the floor
   float m = smoothstep(0.25, 0.75, n3(vec3(q / 0.17, uTime * 0.07 + 9.)));
-  vec3 a = ramp(d, vec3(5,4,9), vec3(58,22,138), vec3(176,61,255), vec3(255,138,200), vec3(255,246,238));
-  vec3 b = ramp(d, vec3(4,6,12), vec3(18,48,142), vec3(61,155,255), vec3(138,240,255), vec3(246,255,253));
+  float dr = uOver > 0.5 ? 0.2 + 0.8 * d : d;                               // laid over another look: skip the black end
+  vec3 a = ramp(dr, vec3(5,4,9), vec3(58,22,138), vec3(176,61,255), vec3(255,138,200), vec3(255,246,238));
+  vec3 b = ramp(dr, vec3(4,6,12), vec3(18,48,142), vec3(61,155,255), vec3(138,240,255), vec3(246,255,253));
   vec3 c = mix(a, b, m) / 255.;
   vec3 dq = fract(vec3(gl_FragCoord.xyx) * 0.1031 + fract(uTime) * 7.); dq += dot(dq, dq.yzx + 33.33);
   c += (fract((dq.x + dq.y) * dq.z) - 0.5) / 255.;
-  o = vec4(c, 1.);
+  o = vec4(c, uOver > 0.5 ? smoothstep(0.02, 0.55, d) : 1.);
 }`;
 const melt = { cv: null, g: null, mask: null, tex: [], fbo: [], cur: 0, w: 0, h: 0, last: 0 };
 function meltCapsule(c, a, b, ra, rb) {
@@ -1468,7 +1471,7 @@ function frame(now) {
       const pa = toGL(f[sg[0]].x, f[sg[0]].y), pb = toGL(f[sg[1]].x, f[sg[1]].y);
       segBuf.set([pa[0], pa[1], pb[0], pb[1]], (n * NSEG + i) * 4);
     });
-    handBuf.set([thick * p.size, p.vis * p.glow, 0.6 + 0.8 * Math.max(p.arms.Right.level, p.arms.Left.level)], n * 3);
+    handBuf.set([thick * p.size, look0.melt ? 0 : p.vis * p.glow, 0.6 + 0.8 * Math.max(p.arms.Right.level, p.arms.Left.level)], n * 3);
   });
   bodyVis = players[0].vis;
   ripBuf.fill(0);
@@ -1495,7 +1498,7 @@ function frame(now) {
     splash(Math.random() * W, Math.random() * H, 0.02 + Math.random() * 0.02, 0.25 + Math.random() * 0.35);
   if (progs.orb) {
     if (look.melt) meltStep(look, now);
-    else if (look.liquid && simOK) { // advance the water two steps per frame; new disturbances go into the first
+    if (look.liquid && simOK && look.prog !== 'melt') { // advance the water two steps per frame; new disturbances go into the first
       gl.useProgram(progs.sim.p); gl.viewport(0, 0, simW, simH);
       gl.uniform2f(progs.sim.u('uTexel'), 1 / simW, 1 / simH); gl.uniform1f(progs.sim.u('uAspect'), simW / simH);
       gl.uniform1i(progs.sim.u('uPrev'), 0); gl.activeTexture(gl.TEXTURE0);
@@ -1519,7 +1522,7 @@ function frame(now) {
     if (look.liquid) {
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, simOK ? simTex[simCur] : null);
       gl.uniform1i(P.u('uSim'), 0); gl.uniform2f(P.u('uSimTexel'), 1 / (simW || 1), 1 / (simH || 1));
-      if (look.melt) { gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, melt.tex[melt.cur]); gl.activeTexture(gl.TEXTURE0);
+      if (look.prog === 'melt') { gl.uniform1f(P.u('uOver'), 0); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, melt.tex[melt.cur]); gl.activeTexture(gl.TEXTURE0);
         gl.uniform1i(P.u('uBuf'), 2); gl.uniform1i(P.u('uMask'), 1); gl.uniform1f(P.u('uOrig'), look.wob ?? (look.orig ? 1 : 0)); }
       if (!look.prog) {
         gl.uniform4f(P.u('uLook'), look.hand, simOK ? look.wave : 0, look.bubble, look.fill);
@@ -1529,6 +1532,15 @@ function frame(now) {
       }
     } else gl.uniform4fv(P.u('uRip[0]'), ripBuf);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (look.melt && look.prog !== 'melt') {   // the melt figures laid over this look
+      const M = progs.melt; gl.useProgram(M.p);
+      gl.uniform2f(M.u('uRes'), glc.width, glc.height); gl.uniform1f(M.u('uTime'), t);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, melt.tex[melt.cur]); gl.activeTexture(gl.TEXTURE0);
+      gl.uniform1i(M.u('uBuf'), 2); gl.uniform1i(M.u('uMask'), 1);
+      gl.uniform1f(M.u('uOrig'), look.wob ?? 0); gl.uniform1f(M.u('uOver'), 1);
+      gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+      gl.drawArrays(gl.TRIANGLES, 0, 3); gl.disable(gl.BLEND);
+    }
   }
   drawUI();
 }
