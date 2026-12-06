@@ -267,12 +267,9 @@ const LOOKS = [
   { name: 'Pulse', liquid: true, hand: 1.0, wave: 1.2, bubble: 1, fill: 1, drops: 0 },
   { name: 'Caustics', liquid: true, prog: 'caustic', drops: 1.2 },
   { name: 'Orb', liquid: false },
-  // Shade, Veil, Line: the Sonic look (rings, white light, colour circle), with everyone tracked (up to six) drawn as a
-  // soft, out-of-focus body seen through the rings, so the bodies ripple with them. fade = how quickly the smear
-  // a body leaves behind disappears (per frame).
-  { name: 'Shade', liquid: true, hand: 0, wave: 0, bubble: 0, fill: 0, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, fade: 0.06, sil: 1 },   // bodies as a deeper tone of the colours
-  { name: 'Veil', liquid: true, hand: 0, wave: 0, bubble: 0, fill: 0, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, fade: 0.06, sil: 2 },    // pale bodies
-  { name: 'Line', liquid: true, hand: 0, wave: 0, bubble: 0, fill: 0, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, fade: 0.06, sil: 3 },    // soft outlines only
+  // Line: the Sonic look (rings, white light, colour circle), with everyone tracked (up to six) drawn as a soft
+  // white outline of their body, lying just under the rings.
+  { name: 'Line', liquid: true, hand: 0, wave: 0, bubble: 0, fill: 0, drops: 0, rings: 1, orb: 1, refr: 0.3, bg: 1, light: true, fade: 0.06, sil: true },
 ];
 let lookIdx = Math.max(0, LOOKS.findIndex(l => l.name.toLowerCase() === (new URLSearchParams(location.search).get('look') || '').toLowerCase()));
 const SOUND_MODES = ['Room', ...ZONES.map(z => z.name)];   // 'Room' = by where you stand; the others fix one
@@ -1125,17 +1122,13 @@ void main() {
   }
   if (uSilOn > 0.) {
     // the bodies lie under the surface: looked up through the rings' slopes, so they ripple with them
-    vec2 suv = uv + g * 0.22 * m / uRes;
-    float lod = 2.1 + 0.8 * uLevel;
-    vec2 a = silBlur(suv, lod), b = silBlur(suv, lod + 2.2);
-    float sbody = smoothstep(0.12, 0.8, a.r), halo = b.r, trail = smoothstep(0.06, 0.7, max(b.g, a.g));
-    // three plain ways to show a body; none adds colours of its own
-    if (uSilOn < 1.5) outc = mix(outc, outc * vec3(0.46, 0.46, 0.6), sbody * 0.85 + halo * 0.12);        // Shade: a deeper tone of what is behind
-    else if (uSilOn < 2.5) outc = mix(outc * (1. - 0.14 * halo * (1. - sbody)), vec3(1.), sbody * 0.72);  // Veil: a pale body, like breath on glass
-    else {                                                                                                // Line: only a soft outline
-      float edge = exp(-pow((a.r - 0.45) / 0.13, 2.));
-      outc = mix(outc * (1. - 0.10 * sbody), vec3(1.), edge * 0.85);
-    }
+    vec2 suv = uv + g * 0.05 * m / uRes;          // only a slight wobble, so the outline stays readable
+    float lod = 0.9 + 0.4 * uLevel;
+    vec2 a = silBlur(suv, lod);
+    float sbody = smoothstep(0.12, 0.8, a.r);
+    // only a soft outline of each body, the inside a touch deeper
+    float edge = exp(-pow((a.r - 0.5) / 0.16, 2.));
+    outc = mix(outc * (1. - 0.10 * sbody), vec3(1.), edge * 0.9);
   }
   o = vec4(outc, 1.);
 }`;
@@ -1310,7 +1303,7 @@ function frame(now) {
   }
   // the wrists stir the water as they move, and radiate rings of their own: the more an arm moves, the stronger
   [['Right', R_WR], ['Left', L_WR]].forEach(([k, wi], hi) => {
-const sk = 320 / Math.max(W, H), sp0 = look.sil && players[0].sil;   // the silhouette's own wrist, where it is drawn
+const sk = SIL_PX / Math.max(W, H), sp0 = look.sil && players[0].sil;   // the silhouette's own wrist, where it is drawn
     const q = sp0 ? { x: sp0[wi].x / sk, y: sp0[wi].y / sk, v: sp0[wi].v } : figPx[wi], on = bodyVis > 0.5 && q.v >= SEEN, pv = wristPrev[hi];
     if (on && pv) { const sp = Math.hypot(q.x - pv.x, q.y - pv.y) / m; if (sp > 0.002) splash(q.x, q.y, 0.022, Math.min(sp * 5, 0.35) * (look.rings ? 0.4 : 1)); }
     wristPrev[hi] = on ? { x: q.x, y: q.y } : null;
@@ -1352,7 +1345,7 @@ const sk = 320 / Math.max(W, H), sp0 = look.sil && players[0].sil;   // the silh
       if (!look.prog) {
         gl.uniform4f(P.u('uLook'), look.hand, simOK ? look.wave : 0, look.bubble, look.fill);
         gl.uniform2f(P.u('uSonic'), look.orb || 0, look.refr || 0);
-        gl.uniform1i(P.u('uSil'), 1); gl.uniform1f(P.u('uSilOn'), silTexel ? look.sil : 0); if (silTexel) gl.uniform2fv(P.u('uSilTexel'), silTexel);
+        gl.uniform1i(P.u('uSil'), 1); gl.uniform1f(P.u('uSilOn'), silTexel ? 1 : 0); if (silTexel) gl.uniform2fv(P.u('uSilTexel'), silTexel);
         gl.uniform1f(P.u('uRings'), look.rings || 0); gl.uniform1f(P.u('uBg'), look.bg || 0);
         gl.uniform1fv(P.u('uHist[0]'), hist); gl.uniform3fv(P.u('uHP[0]'), hpBuf); gl.uniform4fv(P.u('uRip[0]'), ripBuf);
       }
@@ -1366,6 +1359,7 @@ const sk = 320 / Math.max(W, H), sp0 = look.sil && players[0].sil;   // the silh
 const silNow = document.createElement('canvas'), silTrail = document.createElement('canvas');
 const sn = silNow.getContext('2d'), st = silTrail.getContext('2d');
 let silTex = null;
+const SIL_PX = 512;   // long side of the bodies' picture
 // one body from its 13 joints: head, neck, a filled torso, limbs that get thinner towards hands and feet
 function drawBody(c, q, colour) {
   const ok = i => q[i].v >= SEEN, P = i => q[i];
@@ -1392,7 +1386,7 @@ function drawBody(c, q, colour) {
   }
 }
 function drawSil(look) {
-  const k = 320 / Math.max(W, H), w = Math.max(2, Math.round(W * k)), h = Math.max(2, Math.round(H * k));
+  const k = SIL_PX / Math.max(W, H), w = Math.max(2, Math.round(W * k)), h = Math.max(2, Math.round(H * k));
   if (silNow.width !== w || silNow.height !== h) { silNow.width = silTrail.width = w; silNow.height = silTrail.height = h; }
   st.globalCompositeOperation = 'source-over'; st.fillStyle = `rgba(0,0,0,${look.fade})`; st.fillRect(0, 0, w, h);   // old smears fade
   sn.globalCompositeOperation = 'source-over'; sn.fillStyle = '#000'; sn.fillRect(0, 0, w, h);
@@ -1455,7 +1449,7 @@ function drawUI() {
     g.textAlign = 'start';
   }
   players.forEach(p => { if (p.person.fig && p.vis > 0.5) [['Right', R_WR], ['Left', L_WR]].forEach(([k, wi]) => { // notes at the moving hands
-    const n = p.voices[k]?.mainNote(), sk = 320 / Math.max(W, H);
+    const n = p.voices[k]?.mainNote(), sk = SIL_PX / Math.max(W, H);
     const q = LOOKS[lookIdx].sil && p.sil ? { x: p.sil[wi].x / sk, y: p.sil[wi].y / sk } : p.figPx[wi];   // the hand as drawn
     if (p.arms[k].level < 0.12 || n == null) return;
     g.font = '600 22px system-ui, sans-serif'; g.fillStyle = 'rgba(255,255,255,.95)';
