@@ -10,12 +10,17 @@ export function subMidi(midi) {
 
 export class SoftSubBass {
   constructor(ctx, destination, { on = true, gain = 0.2, body = 0.85, width = 0.65, attackS = 0.3, releaseS = 0.5 } = {}) {
-    this.ctx = ctx; this.level = gain; this.attackS = attackS; this.releaseS = releaseS;
+    this.ctx = ctx; this.level = gain; this.enabled = on; this.attackS = attackS; this.releaseS = releaseS;
     this.body = body; this.width = Math.max(0, Math.min(1, width));
     this.bus = ctx.createGain(); this.bus.gain.value = on ? gain : 0;
     this.bus.connect(destination); this.current = null; this.voices = new Set();
   }
-  setEnabled(on) { this.bus.gain.setTargetAtTime(on ? this.level : 0, this.ctx.currentTime, 0.15); }
+  setEnabled(on) { this.enabled = on; this.bus.gain.setTargetAtTime(on ? this.level : 0, this.ctx.currentTime, 0.15); }
+  setLevel(gain) {
+    if (!Number.isFinite(gain)) return;
+    this.level = Math.max(0, Math.min(1, gain));
+    this.setEnabled(this.enabled);
+  }
   setChord(midi, t = this.ctx.currentTime) {
     const note = subMidi(midi);
     if (this.current?.note === note) return; // repeated roots need no extra oscillator
