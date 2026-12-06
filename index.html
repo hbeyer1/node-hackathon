@@ -976,7 +976,7 @@ vec3 solidBody(vec3 background, float mask, vec2 p) {
   // Keep the original glass highlights at the silhouette's soft rim; Lines is entirely unchanged.
   vec3 tint = mix(uColA, uColB, clamp(0.5 + p.y, 0., 1.));
   vec3 surface = mix(vec3(0.92, 0.94, 1.), tint, 0.22);
-  return mix(background, surface, uFilled * smoothstep(0.45, 0.85, mask));
+  return mix(background, surface, uFilled * smoothstep(0.08, 0.4, mask));
 }
 `;
 const FRAG = `#version 300 es
