@@ -9,8 +9,13 @@ export function subMidi(midi) {
 }
 
 export class SoftSubBass {
-  constructor(ctx, destination, { on = true, gain = 0.14, attackS = 0.4, releaseS = 0.35 } = {}) {
+  constructor(ctx, destination, { on = true, gain = 0.14, body = 0.6, attackS = 0.4, releaseS = 0.35 } = {}) {
     this.ctx = ctx; this.level = gain; this.attackS = attackS; this.releaseS = releaseS;
+    // Retain the deep sine at its original level. A few rounded upper partials
+    // let the same root read on laptop/phone speakers, without a bright saw buzz.
+    // body=0 restores the pure sub; disabling normalization preserves its level.
+    const partials = [0, 1, 0.4 * body, 0.65 * body, 0.65 * body, 0.35 * body, 0.2 * body, 0, 0.07 * body];
+    this.wave = ctx.createPeriodicWave(new Float32Array(partials.length), new Float32Array(partials), { disableNormalization: true });
     this.bus = ctx.createGain(); this.bus.gain.value = on ? gain : 0;
     this.bus.connect(destination); this.current = null; this.voices = new Set();
   }
@@ -19,7 +24,7 @@ export class SoftSubBass {
     const note = subMidi(midi);
     if (this.current?.note === note) return; // repeated roots need no extra oscillator
     const oscillator = this.ctx.createOscillator(), envelope = this.ctx.createGain();
-    oscillator.type = 'sine'; oscillator.frequency.value = hz(note);
+    oscillator.setPeriodicWave(this.wave); oscillator.frequency.value = hz(note);
     envelope.gain.setValueAtTime(0, t); envelope.gain.setTargetAtTime(1, t, this.attackS);
     oscillator.connect(envelope); envelope.connect(this.bus);
     const voice = { oscillator, envelope, note };

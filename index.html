@@ -302,7 +302,7 @@ function initAudio() {
   dropFilter = ctx.createBiquadFilter(); dropFilter.type = 'lowpass'; dropFilter.frequency.value = 18000; dropFilter.Q.value = 0.9;
   sfx = ctx.createGain();
   master.connect(dropFilter); dropFilter.connect(comp); sfx.connect(comp); comp.connect(analyser); analyser.connect(ctx.destination);
-  // The sine goes straight to the master: no echo or reverb to muddy the low end.
+  // The warm sub goes straight to the master: no echo or reverb to muddy the low end.
   subBass = new SoftSubBass(ctx, master, { ...CFG.subBass, on: bassOn });
 
   // long synthetic reverb tail
@@ -1694,7 +1694,7 @@ function onHubData(name, d) {
 // ---------- latency stats ----------
 // Shown at the top of every readout: the page's version and config.js's. If they differ, or are older than
 // expected, the browser is still holding an old copy.
-const BUILD = 19, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
+const BUILD = 20, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
 const stat = { fps: 0, infer: 0, age: null, frames: 0, t0: performance.now(), delegate: '-', lens: LENS };
 const ema = (old, v, k = 0.1) => old ? old + (v - old) * k : v;
 function updateHud() {

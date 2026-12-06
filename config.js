@@ -2,11 +2,12 @@
 // Distances are in torso lengths (shoulder line to hip line), so they don't change with distance to the phone.
 // Heights run 0 (arm hanging) … ~0.5 (shoulder height) … 1 (straight up).
 export const CONFIG = {
-  build: 19,           // shown on the readouts next to the page's own number; raise both together
+  build: 20,           // shown on the readouts next to the page's own number; raise both together
   // ---- soft foundation and an alternative to the celesta ----
   subBass: {
-    on: true,           // a quiet mono sine follows the root of every pad chord; no reverb
+    on: true,           // a soft mono bass follows each pad root; no reverb
     gain: 0.14,
+    body: 0.6,          // warm overtones carry on small speakers; 0 = the original pure sub sine
     attackS: 0.4,
     releaseS: 0.35,
   },
