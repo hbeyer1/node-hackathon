@@ -42,6 +42,8 @@
   <fieldset id="controls" disabled aria-label="Room settings">
     <label for="look">Background</label>
     <select id="look"><option>Waiting for room</option></select>
+    <label for="silhouette">Silhouette</label>
+    <select id="silhouette"><option value="filled">Filled</option><option value="lines">Lines</option></select>
     <label for="sound">Instrument</label>
     <select id="sound"><option>Waiting for room</option></select>
     <label class="toggle" for="bassOn"><span>Bass</span><input id="bassOn" type="checkbox"></label>
@@ -68,6 +70,8 @@
   }
   function render(state) {
     options($('look'), state.looks, state.look); options($('sound'), state.sounds, state.sound);
+    $('silhouette').value = state.silhouetteFilled === false ? 'lines' : 'filled';
+    $('silhouette').disabled = typeof state.silhouetteFilled !== 'boolean';
     $('bassOn').checked = state.bassOn;
     $('bassVolume').value = state.bassVolume; $('volumeValue').value = state.bassVolume + '%';
   }
@@ -79,6 +83,7 @@
   }
   connect();
   for (const name of ['look', 'sound']) $(name).onchange = () => remote.change({ [name]: +$(name).value });
+  $('silhouette').onchange = () => remote.change({ silhouetteFilled: $('silhouette').value === 'filled' });
   $('bassOn').onchange = () => remote.change({ bassOn: $('bassOn').checked });
   // Coalesce slider movement, while the final value is always sent on release.
   let sliderTimer;

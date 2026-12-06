@@ -33,7 +33,7 @@
   body.dark { background: #000; }
   body.dark #hud, body.dark #hint { background: rgba(0,0,0,.45); color: #b9c6dc; }
   body.dark #bar button { color: #dfe6f2; background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.2); }
-  body.cam #lookBtn, body.cam #debugBtn { display: none; }
+  body.cam #lookBtn, body.cam #silhouetteBtn, body.cam #debugBtn { display: none; }
   body.cam #bassBtn { display: none; }
   #bar { flex-wrap: wrap; padding: 0 8px; }
   #remotePanel { position: fixed; bottom: 74px; left: 50%; transform: translateX(-50%); z-index: 4;
@@ -55,6 +55,7 @@
   <button id="soundBtn">Sound: Room</button>
   <button id="bassBtn" aria-pressed="true">Bass: on</button>
   <button id="lookBtn">Look: Sonic</button>
+  <button id="silhouetteBtn" aria-pressed="true">Silhouette: Filled</button>
   <button id="remoteBtn" aria-expanded="false">Phone remote</button>
   <button id="statsBtn">Stats: on</button>
   <button id="debugBtn">Debug: off</button>
@@ -101,6 +102,7 @@ const linkFor = (r, extra = '') => `${location.origin}${location.pathname}?role=
 const num = (k, d) => { const v = parseFloat(Q.get(k)); return Number.isFinite(v) ? v : d; };
 let bassOn = !!num('bass', +CFG.subBass.on);
 let bassVolume = Math.max(0, Math.min(100, num('bassVolume', 100))), roomControl;
+let silhouetteFilled = Q.get('silhouette') !== 'lines';
 const clamp01 = v => Math.max(0, Math.min(1, v));
 const lerp = (a, b, k) => a + (b - a) * k;
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -947,9 +949,33 @@ function applyArm(name, now) {
 // ---------- WebGL orb ----------
 const NSEG = BODY_SEGS.length, NFIG = 6;   // capsules per figure, and how many figures the shader draws
 const gl = glc.getContext('webgl2', { antialias: false, alpha: false });
+// Fill the torso and head between their tracked joints, not just the bones. All looks share the
+// same flat interior so lighting/refraction follows the silhouette rather than drawing an X inside it.
+const BODY_FILL_GLSL = `
+float triangleFill(vec2 p, vec2 a, vec2 b, vec2 c, float width) {
+  // Unseen segments are parked at (9, 9); never stretch a fill towards those placeholders.
+  if (any(greaterThan(abs(a), vec2(8.))) || any(greaterThan(abs(b), vec2(8.))) || any(greaterThan(abs(c), vec2(8.)))) return 0.;
+  vec2 ab = b - a, bc = c - b, ca = a - c;
+  float area = ab.x * (c.y - a.y) - ab.y * (c.x - a.x);
+  if (abs(area) < 1e-8) return 0.;
+  vec2 ap = p - a, bp = p - b, cp = p - c;
+  vec3 sides = vec3(ab.x * ap.y - ab.y * ap.x, bc.x * bp.y - bc.y * bp.x, ca.x * cp.y - ca.y * cp.x);
+  bool inside = all(greaterThanEqual(sides, vec3(0.))) || all(lessThanEqual(sides, vec3(0.)));
+  float d = inside ? 0. : min(sdSeg(p, a, b), min(sdSeg(p, b, c), sdSeg(p, c, a)));
+  return exp(-22. * d / width);
+}
+float bodyFill(vec2 p, int k, float width) {
+  vec4 shoulders = uSeg[k * ${NSEG}], hips = uSeg[k * ${NSEG} + 1];
+  vec2 head = uSeg[k * ${NSEG} + ${NSEG - 1}].xy;
+  return triangleFill(p, shoulders.xy, shoulders.zw, hips.zw, width)
+       + triangleFill(p, shoulders.xy, hips.zw, hips.xy, width)
+       + triangleFill(p, head, shoulders.xy, shoulders.zw, width);
+}
+`;
 const FRAG = `#version 300 es
 precision highp float;
 uniform vec2 uRes; uniform float uTime, uLevel;
+uniform float uFilled;
 uniform vec4 uSeg[${NSEG * NFIG}];
 uniform vec3 uHand[${NFIG}];          // thickness, visibility, protrusion of each figure
 uniform vec3 uColA, uColB;
@@ -959,11 +985,12 @@ float sdSeg(vec2 p, vec2 a, vec2 b) {
   vec2 pa = p - a, ba = b - a;
   return length(pa - ba * clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0., 1.));
 }
-// soft height field of one figure: smooth union of fat capsules along the bones
+${BODY_FILL_GLSL}
+// soft height field of one filled figure, with rounded limbs and silhouette edges
 float handH(vec2 p, int k) {
   vec3 hd = uHand[k];
   if (hd.y < 0.01) return 0.;
-  float acc = 0.;
+  float acc = uFilled > 0.5 ? bodyFill(p, k, hd.x) : 0.;
   for (int i = 0; i < ${NSEG}; i++) { vec4 s = uSeg[k * ${NSEG} + i]; acc += exp(-22. * sdSeg(p, s.xy, s.zw) / hd.x); }
   float d = -log(max(acc, 1e-9)) / 22.;
   return (1. - smoothstep(0.0, 0.25, d)) * hd.y;
@@ -1036,6 +1063,7 @@ const LIQUID_FRAG = `#version 300 es
 precision highp float;
 precision highp sampler2D;   // phones read textures at low precision by default, which rounds the waves away
 uniform vec2 uRes; uniform float uTime, uLevel;
+uniform float uFilled;
 uniform vec4 uSeg[${NSEG * NFIG}];
 uniform vec3 uHand[${NFIG}];
 uniform vec3 uColA, uColB;
@@ -1052,10 +1080,11 @@ float sdSeg(vec2 p, vec2 a, vec2 b) {
   vec2 pa = p - a, ba = b - a;
   return length(pa - ba * clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0., 1.));
 }
+${BODY_FILL_GLSL}
 float handH(vec2 p, int k) {
   vec3 hd = uHand[k];
   if (hd.y < 0.01) return 0.;
-  float acc = 0.;
+  float acc = uFilled > 0.5 ? bodyFill(p, k, hd.x) : 0.;
   for (int i = 0; i < ${NSEG}; i++) { vec4 s = uSeg[k * ${NSEG} + i]; acc += exp(-22. * sdSeg(p, s.xy, s.zw) / hd.x); }
   float d = -log(max(acc, 1e-9)) / 22.;
   return (1. - smoothstep(0.0, 0.25, d)) * hd.y;
@@ -1147,6 +1176,7 @@ const CAUSTIC_FRAG = `#version 300 es
 precision highp float;
 precision highp sampler2D;   // phones read textures at low precision by default, which rounds the waves away
 uniform vec2 uRes; uniform float uTime, uLevel;
+uniform float uFilled;
 uniform vec4 uSeg[${NSEG * NFIG}];
 uniform vec3 uHand[${NFIG}];
 uniform vec3 uColA, uColB;
@@ -1156,10 +1186,11 @@ float sdSeg(vec2 p, vec2 a, vec2 b) {
   vec2 pa = p - a, ba = b - a;
   return length(pa - ba * clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0., 1.));
 }
+${BODY_FILL_GLSL}
 float handH(vec2 p, int k) {
   vec3 hd = uHand[k];
   if (hd.y < 0.01) return 0.;
-  float acc = 0.;
+  float acc = uFilled > 0.5 ? bodyFill(p, k, hd.x) : 0.;
   for (int i = 0; i < ${NSEG}; i++) { vec4 s = uSeg[k * ${NSEG} + i]; acc += exp(-22. * sdSeg(p, s.xy, s.zw) / hd.x); }
   float d = -log(max(acc, 1e-9)) / 22.;
   return (1. - smoothstep(0.0, 0.45, d)) * hd.y;
@@ -1350,6 +1381,7 @@ function frame(now) {
     const P = look.liquid ? progs[look.prog || 'liquid'] : progs.orb;
     gl.useProgram(P.p); gl.viewport(0, 0, glc.width, glc.height);
     gl.uniform2f(P.u('uRes'), glc.width, glc.height); gl.uniform1f(P.u('uTime'), t); gl.uniform1f(P.u('uLevel'), level);
+    gl.uniform1f(P.u('uFilled'), silhouetteFilled ? 1 : 0);
     gl.uniform4fv(P.u('uSeg[0]'), segBuf); gl.uniform3fv(P.u('uHand[0]'), handBuf);
     gl.uniform3fv(P.u('uColA'), colA); gl.uniform3fv(P.u('uColB'), colB);
     if (look.liquid) {
@@ -1980,6 +2012,13 @@ function setSound(i) {
   $('soundBtn').textContent = 'Sound: ' + SOUND_MODES[soundMode];
 }
 $('soundBtn').onclick = () => { setSound(soundMode + 1); roomControl?.changed(); };   // Room = by where you stand, or fix one instrument
+function setSilhouette(filled) {
+  silhouetteFilled = filled;
+  $('silhouetteBtn').textContent = 'Silhouette: ' + (filled ? 'Filled' : 'Lines');
+  $('silhouetteBtn').setAttribute('aria-pressed', filled);
+}
+$('silhouetteBtn').onclick = () => { setSilhouette(!silhouetteFilled); roomControl?.changed(); };
+setSilhouette(silhouetteFilled);
 function setBass(on) {
   bassOn = on; subBass?.setEnabled(on);
   $('bassBtn').textContent = 'Bass: ' + (on ? 'on' : 'off');
@@ -2000,11 +2039,12 @@ $('lookBtn').onclick = () => { setLook(lookIdx + 1); roomControl?.changed(); };
 setLook(lookIdx);
 function roomSettings() {
   return { look: lookIdx, looks: LOOKS.map(look => look.name), sound: soundMode, sounds: SOUND_MODES,
-    bassOn, bassVolume };
+    bassOn, bassVolume, silhouetteFilled };
 }
 function applyRoomSettings(patch) {
   if ('look' in patch) setLook(patch.look);
   if ('sound' in patch) setSound(patch.sound);
+  if ('silhouetteFilled' in patch) setSilhouette(patch.silhouetteFilled);
   if ('bassOn' in patch) setBass(patch.bassOn);
   if ('bassVolume' in patch) {
     bassVolume = patch.bassVolume;
