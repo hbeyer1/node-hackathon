@@ -82,9 +82,9 @@
 </div>
 
 <script type="module">
-import { CONFIG as CFG } from './config.js';   // every mapping and threshold lives there
-import { SoftSubBass, feltChord } from './room-sound.js';
-import { controlChannel, RoomHost } from './room-control.js';
+import { CONFIG as CFG } from './config.js?v=26';   // every mapping and threshold lives there
+import { SoftSubBass, feltChord } from './room-sound.js?v=26';
+import { controlChannel, RoomHost } from './room-control.js?v=26';
 const $ = id => document.getElementById(id);
 const video = $('video'), glc = $('gl'), ui = $('ui'), g = ui.getContext('2d'), hud = $('hud');
 // role: 'cam' (a phone in the room: tracks the body, sends it), 'view' (the computer: receives every phone,
@@ -481,11 +481,12 @@ function pluckHarp(f, dest, vel) {
 const pianoLast = new WeakMap();
 function pluckPianoChord(f, dest, vel) {
   const t = ctx.currentTime;
-  if (t - (pianoLast.get(dest) ?? -Infinity) < CFG.piano.minGapS) return;
+  if (t - (pianoLast.get(dest) ?? -Infinity) < CFG.piano.minGapS) return false;
   pianoLast.set(dest, t);
   const anchor = 69 + 12 * Math.log2(f / 440);
   const upper = harmony.voicing?.upper || voiceChord(CHORDS.I, null).upper;
   feltChord(ctx, dest, noiseBuf, anchor, upper, vel, t);
+  return true;
 }
 
 // One voice per arm. Every zone's instrument for this arm can sound at once, weighted by where you stand,
@@ -510,7 +511,15 @@ class ArmVoice {
       const inst = zone[this.arm], part = this.parts[i], amp = weights[i] * level;
       const note = pickNote(height, inst, part.note), changed = note !== part.note;
       part.note = note;
-      if (inst.pluck) { if (changed && amp > 0.08) inst.pluck(midiHz(note), this.out, Math.min(1, amp * 1.4)); return; }
+      if (inst.pluck) {
+        const piano = inst.pluck === pluckPianoChord, active = amp > 0.08 && weights[i] > 0.5;
+        // Inactive bands also track pitch. Entering Piano must strike a chord even if that pitch stayed still.
+        // Wait until the crossfade is audible, and keep the entry pending if the per-arm cooldown rejects it.
+        const played = amp > 0.08 && (changed || (piano && active && !part.active)) &&
+          inst.pluck(midiHz(note), this.out, Math.min(1, amp * 1.4));
+        if (piano) { if (!active) part.active = false; else if (played) part.active = true; }
+        return;
+      }
       if (amp > (part.held ? 0.002 : 0.01)) {                    // start above a whisper, keep going until silent
         if (!part.held) part.held = this.start(inst, note); else if (changed) this.glide(part.held, inst, note);
         part.quiet = 0;
@@ -1835,7 +1844,7 @@ function onHubData(name, d) {
 // ---------- latency stats ----------
 // Shown at the top of every readout: the page's version and config.js's. If they differ, or are older than
 // expected, the browser is still holding an old copy.
-const BUILD = 25, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
+const BUILD = 26, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
 const stat = { fps: 0, infer: 0, age: null, frames: 0, t0: performance.now(), delegate: '-', lens: LENS };
 const ema = (old, v, k = 0.1) => old ? old + (v - old) * k : v;
 function updateHud() {
