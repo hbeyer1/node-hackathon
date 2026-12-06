@@ -1473,7 +1473,8 @@ function drawUI() {
     g.textAlign = 'start';
   }
   players.forEach(p => { if (p.person.fig && p.vis > 0.5) [['Right', R_WR], ['Left', L_WR]].forEach(([k, wi]) => { // notes at the moving hands
-    const n = p.voices[k]?.mainNote(), q = p.figPx[wi];
+    const n = p.voices[k]?.mainNote(), sk = 320 / Math.max(W, H);
+    const q = LOOKS[lookIdx].prog === 'sil' && p.sil ? { x: p.sil[wi].x / sk, y: p.sil[wi].y / sk } : p.figPx[wi];   // the hand as drawn
     if (p.arms[k].level < 0.12 || n == null) return;
     g.font = '600 22px system-ui, sans-serif'; g.fillStyle = 'rgba(255,255,255,.95)';
     g.shadowColor = 'rgba(0,0,40,.35)'; g.shadowBlur = 8;
