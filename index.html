@@ -71,7 +71,7 @@
 <div id="start">
   <h1>Hand Music</h1>
   <p><b>Right hand</b> plays: height = note, out to the side = darker chords. <b>Left hand</b> height picks the
-     instrument. <b>Hands together</b> records a loop, a <b>kick</b> is a drum, a <b>crouch</b> is a drop.</p>
+     instrument. Several people can play: the nearest leads.</p>
   <div id="roles">
     <button class="go" data-role="cam">Phone: camera</button>
     <button class="go" data-role="view">Screen: visuals + sound</button>
@@ -82,9 +82,9 @@
 </div>
 
 <script type="module">
-import { CONFIG as CFG } from './config.js?v=27';   // every mapping and threshold lives there
-import { SoftSubBass, feltChord } from './room-sound.js?v=27';
-import { controlChannel, RoomHost } from './room-control.js?v=27';
+import { CONFIG as CFG } from './config.js?v=28';   // every mapping and threshold lives there
+import { SoftSubBass, feltChord } from './room-sound.js?v=28';
+import { controlChannel, RoomHost } from './room-control.js?v=28';
 const $ = id => document.getElementById(id);
 const video = $('video'), glc = $('gl'), ui = $('ui'), g = ui.getContext('2d'), hud = $('hud');
 // role: 'cam' (a phone in the room: tracks the body, sends it), 'view' (the computer: receives every phone,
@@ -94,11 +94,12 @@ const clean = s => (s || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
 // 'demo' needs no camera or network: a stand-in figure plays by itself until you touch the screen.
 const wantRole = window.FORCE_ROLE || Q.get('role');
 let role = ['solo', 'cam', 'view', 'demo'].includes(wantRole) ? wantRole : null;
-const ROOM = 'node';   // one shared installation: phones and remotes join without a room-code step
+// Everyone on the same link shares the room 'node'. Add &room=name to pair a phone and a screen privately.
+const ROOM = clean(Q.get('room')) || 'node', ROOM_Q = ROOM === 'node' ? '' : `&room=${ROOM}`;
 let CAM = clean(Q.get('cam')) || 'front';                                                   // this phone's name
 const CAM_NAMES = (Q.get('cams') || 'front').split(',').map(clean).filter(Boolean);  // the phones a screen listens to
 const hubId = name => `handmusic-${ROOM}-${name}`;
-const linkFor = (r, extra = '') => `${location.origin}${location.pathname}?role=${r}&room=${ROOM}${extra}`;
+const linkFor = (r, extra = '') => `${location.origin}${location.pathname}?role=${r}${ROOM_Q}${extra}`;
 const num = (k, d) => { const v = parseFloat(Q.get(k)); return Number.isFinite(v) ? v : d; };
 let bassOn = !!num('bass', +CFG.subBass.on);
 let bassVolume = Math.max(0, Math.min(100, num('bassVolume', 100))), roomControl;
@@ -1844,7 +1845,7 @@ function onHubData(name, d) {
 // ---------- latency stats ----------
 // Shown at the top of every readout: the page's version and config.js's. If they differ, or are older than
 // expected, the browser is still holding an old copy.
-const BUILD = 27, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
+const BUILD = 28, VERSION = `version    page ${BUILD} · config ${CFG.build ?? 'old'}\n`;
 const stat = { fps: 0, infer: 0, age: null, frames: 0, t0: performance.now(), delegate: '-', lens: LENS };
 const ema = (old, v, k = 0.1) => old ? old + (v - old) * k : v;
 function updateHud() {
@@ -2036,7 +2037,7 @@ async function start(chosen, camName) {
     if (camName) CAM = camName;
     document.body.classList.toggle('cam', role === 'cam'); setLook(lookIdx);
     const extra = (role === 'cam' ? `&cam=${CAM}` : '') + [...Q].filter(([k]) => !['role', 'room', 'cam'].includes(k)).map(([k, v]) => `&${k}=${encodeURIComponent(v)}`).join('');
-    try { history.replaceState(null, '', `?role=${role}&room=${ROOM}${extra}`); } catch (e) {}
+    try { history.replaceState(null, '', `?role=${role}${ROOM_Q}${extra}`); } catch (e) {}
     resize();
     if (role !== 'cam' && !ctx) { // sound lives on the computer; audio must be created inside the tap for iOS
       initAudio();
@@ -2172,9 +2173,10 @@ function applyRoomSettings(patch) {
   }
 }
 const remoteURL = new URL('remote.html', location.href);
+remoteURL.search = ROOM === 'node' ? '' : `?room=${ROOM}`;
 $('remoteLink').href = remoteURL.href;
 $('remoteLink').textContent = remoteURL.href;
-$('remoteRoom').textContent = 'Shared room: node · Keep this screen open.';
+$('remoteRoom').textContent = `Room: ${ROOM} · Keep this screen open.`;
 function showRemote(on) {
   $('remotePanel').classList.toggle('hidden', !on);
   $('remoteBtn').setAttribute('aria-expanded', on);

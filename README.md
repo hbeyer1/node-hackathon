@@ -5,8 +5,8 @@ Body-tracked live music for a room: a phone watches the room, a computer plays t
 Tracking and sound design follow [byjonny/humanintheloop](https://github.com/byjonny/humanintheloop); this repo adds
 the visual looks below. Links, relative to wherever the page is hosted:
 
-- Phone: `?role=cam&room=node`
-- Computer: `?role=view&room=node`
+- Phone: `?role=cam`
+- Computer: `?role=view`
 - Everything on one device: `?role=solo`
 - No camera, a stand-in figure plays (touch takes over): `?role=demo`
 - Try the new piano chords without a camera: `?role=demo&sound=piano&stats=0`
@@ -15,7 +15,9 @@ the visual looks below. Links, relative to wherever the page is hosted:
 ## Phone remote
 
 Open the screen with `?role=view`, then use **Phone remote** to copy its link to another phone.
-Everything joins the single shared **node** room automatically — no code entry or pairing step.
+Everything joins the shared **node** room automatically. To keep a set of devices to themselves (so another
+phone or screen on the plain link cannot interfere), add the same `&room=name` to every link; the screen's
+**Phone remote** link then carries it too.
 Keep just one sound/visual screen open so multiple screens do not play the same music.
 
 The remote chooses any background and instrument, switches Bass on/off,

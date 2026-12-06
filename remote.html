@@ -37,7 +37,7 @@
 <main>
   <div class="eyebrow">Hand Music / Remote</div>
   <h1>The room, in your hands.</h1>
-  <p>Choose the atmosphere and shape the sound. You’re in the shared node room — no code, camera or sound needed on this phone.</p>
+  <p>Choose the atmosphere and shape the sound. No camera or sound needed on this phone.</p>
   <div id="status" role="status" aria-live="polite">Waiting for room…</div>
   <fieldset id="controls" disabled aria-label="Room settings">
     <label for="look">Background</label>
@@ -54,11 +54,11 @@
   <footer>Keep the room screen open.<br>Sound must be enabled on that screen with one tap.<br><a id="demoLink">Open a camera-free room</a></footer>
 </main>
 <script type="module">
-  import { controlChannel, RoomRemote } from './room-control.js?v=27';
+  import { controlChannel, RoomRemote } from './room-control.js?v=28';
   const $ = id => document.getElementById(id);
-  const room = 'node';
+  const room = (new URLSearchParams(location.search).get('room') || '').toLowerCase().replace(/[^a-z0-9-]/g, '') || 'node';
   const demo = new URL('./', location.href);
-  demo.search = new URLSearchParams({ role: 'demo', stats: '0' });
+  demo.search = new URLSearchParams({ role: 'demo', stats: '0', ...(room === 'node' ? {} : { room }) });
   $('demoLink').href = demo.href;
   $('demoLink').target = '_blank'; $('demoLink').rel = 'noopener';
   function options(select, names, value) {
