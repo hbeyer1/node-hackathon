@@ -261,7 +261,7 @@ const LOOKS = [
   // Sonic: clean rings keep travelling out from the middle, their height following the sound as it was when
   // they left; they bend a white light seen through them. Moving arms make no waves themselves: they pull
   // the rings and the light towards them (rings, orb, refr).
-  { name: 'Sonic', liquid: true, hand: 0.5, wave: 0, bubble: 0, fill: 0.35, drops: 0, rings: 0, orb: 0, refr: 0.3, bg: 1, light: true },
+  { name: 'Sonic', liquid: true, hand: 0, wave: 0, bubble: 0, fill: 0, drops: 0, rings: 0, orb: 0, refr: 0.3, bg: 1, light: true },
   { name: 'Glass', liquid: true, hand: 1.0, wave: 1.0, bubble: 0, fill: 0.2, drops: 0.3 },
   { name: 'Water', liquid: true, hand: 0.3, wave: 1.7, bubble: 0, fill: 0, drops: 2.2 },
   { name: 'Pulse', liquid: true, hand: 1.0, wave: 1.2, bubble: 1, fill: 1, drops: 0 },
@@ -1018,7 +1018,7 @@ precision highp sampler2D;   // phones read textures at low precision by default
 uniform vec2 uRes; uniform float uTime, uLevel;
 uniform vec4 uSeg[${NSEG * NFIG}];
 uniform vec3 uHand[${NFIG}];
-uniform vec3 uColA, uColB;
+uniform vec3 uColA, uColB, uColC, uColD;
 uniform sampler2D uSim; uniform vec2 uSimTexel;
 uniform vec4 uLook;             // hand, wave, bubble, fill
 uniform vec2 uSonic;            // central light amount, how far the waves bend what is seen through them
@@ -1045,6 +1045,74 @@ float figs(vec2 p, out float hgt) {
   float mx = 0.; hgt = 0.;
   for (int k = 0; k < ${NFIG}; k++) { float h = handH(p, k); mx = max(mx, h); hgt += h * uHand[k].z; }
   return mx;
+}
+float smin(float a, float b, float k) {
+  float h = clamp(0.5 + 0.5 * (b - a) / k, 0., 1.);
+  return mix(b, a, h) - k * h * (1. - h);
+}
+// smooth organic human silhouette (round head, soft neck, filled torso, smooth limbs — no stick-figure lines)
+float silOne(vec2 p, int k, out float headGlow) {
+  headGlow = 0.;
+  vec3 hd = uHand[k];
+  if (hd.y < 0.01) return 1.;
+  int base = k * ${NSEG};
+  float r = hd.x * 0.27;
+  vec4 sh = uSeg[base + 0], hip = uSeg[base + 1];
+  vec4 la1 = uSeg[base + 6], la2 = uSeg[base + 7], ra1 = uSeg[base + 8], ra2 = uSeg[base + 9];
+  vec4 ll1 = uSeg[base + 10], ll2 = uSeg[base + 11], rl1 = uSeg[base + 12], rl2 = uSeg[base + 13];
+  vec4 ns = uSeg[base + 16];
+  float d = 1.;
+  float smoothK = r * 1.15;
+  // filled torso: smooth capsule between shoulder & hip midpoints, plus rounded shoulders and hips
+  if (sh.x < 5. && hip.x < 5.) {
+    vec2 shM = 0.5 * (sh.xy + sh.zw), hipM = 0.5 * (hip.xy + hip.zw);
+    float dTorso = sdSeg(p, shM, hipM) - r * 0.92;
+    float dSh = sdSeg(p, sh.xy, sh.zw) - r * 0.56;
+    float dHip = sdSeg(p, hip.xy, hip.zw) - r * 0.50;
+    d = smin(dTorso, dSh, smoothK * 0.95);
+    d = smin(d, dHip, smoothK * 0.95);
+    // smooth oval head + slender neck
+    if (ns.x < 5.) {
+      vec2 up = ns.xy - shM;
+      float upL = max(length(up), 1e-4);
+      vec2 hc = ns.xy + (up / upL) * (r * 0.38);
+      vec2 hp = p - hc;
+      float dHead = length(vec2(hp.x * 1.12, hp.y * 0.92)) - r * 1.10;
+      float dNeck = sdSeg(p, shM, hc) - r * 0.36;
+      d = smin(d, dNeck, r * 0.65);
+      d = smin(d, dHead, r * 0.50);
+      headGlow = smoothstep(r * 1.25, -r * 0.2, dHead);
+    }
+  } else if (ns.x < 5.) {
+    float dHead = length((p - ns.xy) * vec2(1.12, 0.92)) - r * 1.12;
+    d = min(d, dHead);
+    headGlow = smoothstep(r * 1.25, -r * 0.2, dHead);
+  }
+  // smooth arms and legs blended organically into torso
+  if (la1.x < 5.) d = smin(d, sdSeg(p, la1.xy, la1.zw) - r * 0.46, smoothK * 0.85);
+  if (la2.x < 5.) d = smin(d, sdSeg(p, la2.xy, la2.zw) - r * 0.38, smoothK * 0.7);
+  if (ra1.x < 5.) d = smin(d, sdSeg(p, ra1.xy, ra1.zw) - r * 0.46, smoothK * 0.85);
+  if (ra2.x < 5.) d = smin(d, sdSeg(p, ra2.xy, ra2.zw) - r * 0.38, smoothK * 0.7);
+  if (ll1.x < 5.) d = smin(d, sdSeg(p, ll1.xy, ll1.zw) - r * 0.56, smoothK * 0.85);
+  if (ll2.x < 5.) d = smin(d, sdSeg(p, ll2.xy, ll2.zw) - r * 0.44, smoothK * 0.7);
+  if (rl1.x < 5.) d = smin(d, sdSeg(p, rl1.xy, rl1.zw) - r * 0.56, smoothK * 0.85);
+  if (rl2.x < 5.) d = smin(d, sdSeg(p, rl2.xy, rl2.zw) - r * 0.44, smoothK * 0.7);
+  return d;
+}
+float silMaskAll(vec2 p, out float aura, out float headG) {
+  float m = 0.; aura = 0.; headG = 0.;
+  for (int k = 0; k < ${NFIG}; k++) {
+    float vis = uHand[k].y;
+    if (vis < 0.01) continue;
+    float hg;
+    float d = silOne(p, k, hg);
+    float sm = smoothstep(0.014, -0.012, d) * vis;
+    float au = exp(-max(d, 0.) * 28.) * 0.42 * vis;
+    m = max(m, sm);
+    aura = max(aura, au);
+    headG = max(headG, hg * vis);
+  }
+  return m;
 }
 // The "room" the liquid reflects: dark straight ahead, slow bands of light around, two soft key lights.
 // It is looked up with the surface slope, so only tilted parts of the surface light up.
@@ -1089,13 +1157,29 @@ void main() {
   vec3 col = vec3(env(g * 0.91 + q), env(g + q), env(g * 1.09 + q));
   vec3 tint = mix(uColA, uColB, 0.5 + 0.5 * sin(p.x * 2.5 + p.y * 1.7 + uTime * 0.2));
   col *= mix(vec3(0.92, 0.96, 1.), tint * 1.5, 0.25);
+  float silM = 0., silAura = 0., silHead = 0.;
   if (uBg > 0.) {
-    // the coloured field, seen through the waves (so they bend it) and lit by their slopes
-    vec2 pc = pw + g * 0.35;
-    float swirl = 0.5 + 0.5 * sin(pc.x * 3.2 + uTime * 0.31 + 1.6 * sin(pc.y * 3.7 - uTime * 0.23) + atan(pc.y, pc.x));
-    vec3 field = mix(uColA, uColB, smoothstep(0.15, 0.85, swirl));
-    field = mix(field, vec3(1.), 0.25 * exp(-dot(pc, pc) * 5.));             // lighter towards the middle
-    field *= 1.5 * max(0.35, 1. + dot(g, vec2(-0.9, 1.1)));
+    // subtle music-reactive drift and multi-colour aurora mesh gradient
+    vec2 drift = vec2(sin(uTime * 0.65), cos(uTime * 0.52)) * (0.008 + 0.018 * uLevel);
+    vec2 pc = pw - drift + g * 0.35;
+    float tf = uTime * 0.22 + uLevel * 0.25;
+    vec2 c0 = vec2(cos(tf * 0.7), sin(tf * 0.6)) * 0.26;
+    vec2 c1 = vec2(cos(tf * 0.55 + 1.8), sin(tf * 0.75 + 1.2)) * 0.28;
+    vec2 c2 = vec2(cos(tf * 0.65 + 3.5), sin(tf * 0.5 + 3.1)) * 0.28;
+    vec2 c3 = vec2(cos(tf * 0.5 + 5.0), sin(tf * 0.65 + 4.7)) * 0.26;
+    float w0 = exp(-dot(pc - c0, pc - c0) * 11.5);
+    float w1 = exp(-dot(pc - c1, pc - c1) * 11.5);
+    float w2 = exp(-dot(pc - c2, pc - c2) * 11.5);
+    float w3 = exp(-dot(pc - c3, pc - c3) * 11.5);
+    vec3 field = (uColA * w0 + uColB * w1 + uColC * w2 + uColD * w3) / max(w0 + w1 + w2 + w3, 1e-4);
+    field = mix(field, vec3(1.), 0.06 * exp(-dot(pc, pc) * 5.));             // subtle luminous center
+    // smooth contrasting silhouette inside the blob (radiant warm gold -> coral-rose gradient)
+    silM = silMaskAll(p - drift * 0.5, silAura, silHead);
+    vec3 silLo = mix(vec3(1.0, 0.42, 0.25), vec3(1.0, 0.28, 0.58), 0.5 + 0.5 * sin(p.y * 3.8 + uTime * 0.35));
+    vec3 silHi = vec3(1.0, 0.86, 0.42);
+    vec3 silCol = mix(silLo, silHi, 0.30 + 0.50 * silHead + 0.15 * uLevel);
+    field = mix(field, silCol * 1.15, silAura * 0.45);
+    field *= 1.38 * max(0.35, 1. + dot(g, vec2(-0.9, 1.1)));
     col = field + col * 0.55;
   }
   // milky body inside the hand, with the same colour split along its outline
@@ -1114,10 +1198,18 @@ void main() {
   if (uBg == 0.) col *= 1. - 0.35 * smoothstep(0.3, 1.1, length(p));
   vec3 outc = 1. - exp(-col * 1.25);
   if (uBg > 0.) {
-    // the colour is a soft-edged circle on a white page; it swells with the sound, hands pull its edge, and
-    // the figure stays visible where it reaches outside
-    float Rc = 0.43 + 0.07 * uLevel;
-    outc = mix(vec3(1.), outc, max(smoothstep(Rc * 1.22, Rc * 0.6, length(pw)), hm * 0.88));
+    // blend vivid luminous contrasting silhouette cleanly after tone-mapping
+    vec3 silLo2 = mix(vec3(1.0, 0.50, 0.32), vec3(1.0, 0.36, 0.62), 0.5 + 0.5 * sin(p.y * 3.8 + uTime * 0.35));
+    vec3 silHi2 = vec3(1.0, 0.88, 0.52);
+    vec3 silFinal = mix(silLo2, silHi2, 0.35 + 0.50 * silHead + 0.12 * uLevel);
+    outc = mix(outc, silFinal, silM * 0.88);
+    // soft-edged circle on a white page; breathes and sways gently with the music
+    vec2 drift = vec2(sin(uTime * 0.65), cos(uTime * 0.52)) * (0.008 + 0.018 * uLevel);
+    vec2 pd = pw - drift;
+    float ang = atan(pd.y, pd.x);
+    float wobble = (0.005 + 0.014 * uLevel) * (sin(ang * 3. + uTime * 0.9) * 0.6 + cos(ang * 2. - uTime * 0.7) * 0.4);
+    float Rc = 0.43 + 0.035 * uLevel + wobble;
+    outc = mix(vec3(1.), outc, max(smoothstep(Rc * 1.22, Rc * 0.6, length(pd)), max(hm * 0.88, silM * 0.82)));
   }
   o = vec4(outc, 1.);
 }`;
@@ -1229,7 +1321,7 @@ function hsl(h, s, l) { // -> [r,g,b] 0..1
   const f = n => { const k = (n + h / 30) % 12, a = s * Math.min(l, 1 - l); return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); };
   return [f(0), f(8), f(4)];
 }
-const colA = [0.19, 0.38, 1], colB = [0.5, 0.3, 1];
+const colA = [0.19, 0.38, 1], colB = [0.5, 0.3, 1], colC = [1, 0.45, 0.65], colD = [0.25, 0.85, 0.95];
 const segBuf = new Float32Array(NSEG * NFIG * 4), handBuf = new Float32Array(NFIG * 3), ripBuf = new Float32Array(16);
 const ripples = []; // {x, y, t0, amp} in shader coords
 let level = 0, bodyVis = 0;
@@ -1251,22 +1343,31 @@ function frame(now) {
   requestAnimationFrame(frame);
   if (role === 'cam') { drawUI(); return; }   // the phone saves its GPU for tracking
   const t = now / 1000, m = Math.min(W, H);
-  // audio level -> orb size
-  if (analyser) {
+  // audio level -> subtle orb breathing & drift (falls back to active voice level if audio is muted)
+  let rawLevel = Math.max(arms.Right.level, arms.Left.level) * 0.45;
+  if (analyser && ctx?.state === 'running') {
     analyser.getByteTimeDomainData(wave);
     let s = 0; for (let i = 0; i < wave.length; i++) { const v = (wave[i] - 128) / 128; s += v * v; }
-    level = lerp(level, clamp01(Math.sqrt(s / wave.length) * 4), 0.2);
+    rawLevel = Math.max(rawLevel * 0.5, clamp01(Math.sqrt(s / wave.length) * 4));
   }
-  // colours: the harmony sets the mood (blue at home, through violet to deep red far away);
-  // each moving arm tints one of the two orb colours with its note
+  level = lerp(level, rawLevel, 0.08);
+  // colours: the harmony sets a rich 4-tone palette; each moving arm tints one of the primary colours with its note
   harmony.shown = lerp(harmony.shown, CHORDS[harmony.key].color, 0.02);
-  const hue = 225 + harmony.shown * 130 + 10 * Math.sin(t * 0.2);
-  const tgt = [hsl(hue % 360, 0.95, 0.56), hsl((hue + 60) % 360, 0.9, 0.6)];
-  ['Right', 'Left'].forEach((k, i) => { const n = voices[k]?.mainNote(); if (arms[k].level > 0.15 && n != null) tgt[i] = hsl(noteHue(n), 0.95, 0.56); });
-  for (let i = 0; i < 3; i++) { colA[i] = lerp(colA[i], tgt[0][i], 0.08); colB[i] = lerp(colB[i], tgt[1][i], 0.08); }
+  const hue = 225 + harmony.shown * 130 + 14 * Math.sin(t * 0.18);
+  const tgt = [
+    hsl(hue % 360, 0.96, 0.52),
+    hsl((hue + 52) % 360, 0.95, 0.54),
+    hsl((hue + 115) % 360, 0.96, 0.56),
+    hsl((hue - 58 + 360) % 360, 0.92, 0.48),
+  ];
+  ['Right', 'Left'].forEach((k, i) => { const n = voices[k]?.mainNote(); if (arms[k].level > 0.15 && n != null) tgt[i] = hsl(noteHue(n), 0.95, 0.58); });
+  for (let i = 0; i < 3; i++) {
+    colA[i] = lerp(colA[i], tgt[0][i], 0.06); colB[i] = lerp(colB[i], tgt[1][i], 0.06);
+    colC[i] = lerp(colC[i], tgt[2][i], 0.06); colD[i] = lerp(colD[i], tgt[3][i], 0.06);
+  }
 
   const S = 0.15 * m, look0 = LOOKS[lookIdx];
-  const PC = CFG.people, near0 = players[0].near || 1;
+  const PC = CFG.people, thick = (look0.liquid ? 0.8 : 1.3) * S / m, near0 = players[0].near || 1;
   segBuf.fill(9); handBuf.fill(0);
   players.forEach((p, n) => {
     const pp = p.person, f = p.figPx, main = n < PC.mains, rel = clamp01((p.near || 0) / near0);
@@ -1277,6 +1378,13 @@ function frame(now) {
       const Sp = S * p.size, cx = W * (0.5 + PC.spread * (pp.y / WID * 2 - 1)), cy = H * 0.56 + (S - Sp) * 0.7;
       pp.fig.forEach((v, i) => { const q = f[i]; q.x = lerp(q.x, cx + v.x * Sp, 0.5); q.y = lerp(q.y, cy + v.y * Sp, 0.5); q.v = v.v; });
     }
+    if (n >= NFIG) return;
+    BODY_SEGS.forEach((sg, i) => {
+      if (Math.min(f[sg[0]].v, f[sg[1]].v) < SEEN) return;
+      const pa = toGL(f[sg[0]].x, f[sg[0]].y), pb = toGL(f[sg[1]].x, f[sg[1]].y);
+      segBuf.set([pa[0], pa[1], pb[0], pb[1]], (n * NSEG + i) * 4);
+    });
+    handBuf.set([thick * p.size, p.vis * p.glow, 0.6 + 0.8 * Math.max(p.arms.Right.level, p.arms.Left.level)], n * 3);
   });
   bodyVis = players[0].vis;
   ripBuf.fill(0);
@@ -1327,6 +1435,7 @@ function frame(now) {
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, simOK ? simTex[simCur] : null);
       gl.uniform1i(P.u('uSim'), 0); gl.uniform2f(P.u('uSimTexel'), 1 / (simW || 1), 1 / (simH || 1));
       if (!look.prog) {
+        gl.uniform3fv(P.u('uColC'), colC); gl.uniform3fv(P.u('uColD'), colD);
         gl.uniform4f(P.u('uLook'), look.hand, simOK ? look.wave : 0, look.bubble, look.fill);
         gl.uniform2f(P.u('uSonic'), look.orb || 0, look.refr || 0);
         gl.uniform1f(P.u('uRings'), look.rings || 0); gl.uniform1f(P.u('uBg'), look.bg || 0);
