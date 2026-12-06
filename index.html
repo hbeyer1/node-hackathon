@@ -263,6 +263,7 @@ const LOOKS = [
   { name: 'Water', liquid: true, hand: 0.3, wave: 1.7, bubble: 0, fill: 0, drops: 2.2 },
   { name: 'Pulse', liquid: true, hand: 1.0, wave: 1.2, bubble: 1, fill: 1, drops: 0 },
   { name: 'Caustics', liquid: true, prog: 'caustic', drops: 1.2 },
+  { name: 'Cymatics', liquid: true, prog: 'cymatic', drops: 0, damp: 0.965 },
   { name: 'Orb', liquid: false },
 ];
 let lookIdx = Math.max(0, LOOKS.findIndex(l => l.name.toLowerCase() === (new URLSearchParams(location.search).get('look') || '').toLowerCase()));
@@ -775,6 +776,75 @@ void main() {
   }
   o = vec4(outc, 1.);
 }`;
+// Cymatics: a round dish of dark, thick oil under a ring of light. Sound makes the oil stand in patterns, the
+// way a bowl on a speaker does: each arm sets up one pattern, higher notes give finer ones, and the
+// number of petals changes with the chord. You only see the light ring mirrored in the surface, so still
+// water shows one clean circle and the patterns bend it into symmetric figures.
+const CYM_FRAG = `#version 300 es
+precision highp float;
+precision highp sampler2D;
+uniform vec2 uRes; uniform float uTime, uLevel;
+uniform vec4 uSeg[${NSEG * 2}];
+uniform vec3 uHand[2];
+uniform vec3 uColA, uColB;
+uniform sampler2D uSim; uniform vec2 uSimTexel;
+uniform vec3 uHP[2];            // each wrist and how strongly it pulls
+uniform vec3 uCym[2];           // per arm: petals, fineness, strength
+out vec4 o;
+float sdSeg(vec2 p, vec2 a, vec2 b) {
+  vec2 pa = p - a, ba = b - a;
+  return length(pa - ba * clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0., 1.));
+}
+float handH(vec2 p, int k) {
+  vec3 hd = uHand[k];
+  if (hd.y < 0.01) return 0.;
+  float acc = 0.;
+  for (int i = 0; i < ${NSEG}; i++) { vec4 s = uSeg[k * ${NSEG} + i]; acc += exp(-22. * sdSeg(p, s.xy, s.zw) / hd.x); }
+  float d = -log(max(acc, 1e-9)) / 22.;
+  return (1. - smoothstep(0.0, 0.25, d)) * hd.y;
+}
+// one standing pattern of a round dish (close to a Bessel function, cheap to compute)
+float mode(float r, float th, vec3 c) {
+  float x = c.y * r;
+  return cos(x - c.x * 1.5708 - 0.7854) / sqrt(1. + x) * smoothstep(0., 1.5 + c.x * 1.2, x) * cos(c.x * th) * c.z;
+}
+// the lamp above the dish: one bright ring and a faint wider one
+float lamp(vec2 q) {
+  float r = length(q);
+  return exp(-pow((r - 0.30) / 0.045, 2.)) + 0.22 * exp(-pow((r - 0.62) / 0.05, 2.));
+}
+void main() {
+  float m = min(uRes.x, uRes.y);
+  vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / m, uv = gl_FragCoord.xy / uRes;
+  float hm = max(handH(p, 0), handH(p, 1));
+  vec2 pw = p;                                   // arms pull the whole pattern towards them
+  for (int k = 0; k < 2; k++) { vec2 v = p - uHP[k].xy; pw += v * uHP[k].z * 0.6 * exp(-dot(v, v) / 0.1); }
+  float Rd = 0.47, r = length(pw) / Rd, th = atan(pw.y, pw.x);
+  // the patterns swing up and down like real standing waves, the two arms out of step with each other
+  float H = mode(r, th, uCym[0]) * (0.75 + 0.25 * sin(uTime * 1.9))
+          + mode(r, th + 0.4, uCym[1]) * (0.75 + 0.25 * sin(uTime * 1.9 + 2.1))
+          + 0.05 * (0.3 + uLevel) * cos(r * 6. - uTime * 0.6);          // slow swell so it never lies dead
+  H += hm * 0.035;
+  vec2 g = vec2(dFdx(H), dFdy(H)) * m * 0.09;
+  // loose ripples from touches and moving wrists
+  g += vec2(texture(uSim, uv + vec2(uSimTexel.x, 0.)).r - texture(uSim, uv - vec2(uSimTexel.x, 0.)).r,
+            texture(uSim, uv + vec2(0., uSimTexel.y)).r - texture(uSim, uv - vec2(0., uSimTexel.y)).r) * 2.;
+  float gl = length(g);
+  g *= 0.9 * tanh(gl / 0.9) / max(gl, 1e-5);
+  // mirror the lamp in the surface; each colour bends slightly differently, which fringes the lines
+  vec2 q = pw * 1.1;
+  vec3 col = vec3(lamp(q + g * 0.95), lamp(q + g), lamp(q + g * 1.05));
+  vec3 tint = mix(uColA, uColB, 0.5 + 0.5 * sin(th * 2. + uTime * 0.25));
+  col *= mix(vec3(0.95, 0.97, 1.), tint * 1.6, 0.35) * 1.5;
+  // the water itself: nearly black, a breath of the harmony colour where the surface is steep
+  col += tint * (0.02 + 0.22 * gl * gl) + vec3(0.01, 0.02, 0.04);
+  col += (0.5 + 0.5 * cos(6.2832 * (gl * 1.6 + vec3(0., 0.33, 0.67)))) * 0.10 * smoothstep(0.05, 0.5, gl);   // oil-film sheen
+  col += vec3(0.5, 0.6, 0.8) * hm * 0.05;
+  float rp = length(p) / Rd;
+  col *= smoothstep(1.0, 0.97, rp);                                     // edge of the dish
+  col += vec3(0.5, 0.55, 0.65) * exp(-pow((rp - 1.0) / 0.012, 2.)) * (0.5 + 0.8 * uLevel);   // its rim
+  o = vec4(1. - exp(-col * 1.3), 1.);
+}`;
 // Sunlight bouncing off pool water onto a ceiling: a slowly drifting net of light whose bright threads sit
 // where a wave field crosses zero. The simulated ripples and the hands push that field around.
 const CAUSTIC_FRAG = `#version 300 es
@@ -835,7 +905,7 @@ function initGL() {
     const cache = {};
     return { p, u: n => cache[n] ??= gl.getUniformLocation(p, n) };
   };
-  progs.orb = mk(FRAG); progs.liquid = mk(LIQUID_FRAG); progs.sim = mk(SIM_FRAG); progs.caustic = mk(CAUSTIC_FRAG);
+  progs.orb = mk(FRAG); progs.liquid = mk(LIQUID_FRAG); progs.sim = mk(SIM_FRAG); progs.caustic = mk(CAUSTIC_FRAG); progs.cymatic = mk(CYM_FRAG);
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
   gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
@@ -885,6 +955,7 @@ let level = 0, bodyVis = 0;
 const toGL = (x, y) => { const m = Math.min(W, H); return [(x - W / 2) / m, -(y - H / 2) / m]; };
 // disturbances waiting to be added to the water: [x, y (0..1, y up), radius, strength]
 const srcBuf = new Float32Array(64), zeroSrc = new Float32Array(64), obsBuf = new Float32Array(42);
+const cym = [{ n: 4, k: 22, a: 0 }, { n: 3, k: 16, a: 0 }], cymBuf = new Float32Array(6);
 const hist = new Float32Array(32), hpBuf = new Float32Array(6), wristPrev = [null, null];
 let pending = [], histAcc = 0, histLast = 0;
 function splash(x, y, radius, strength) { if (pending.length < 16) pending.push([x / W, 1 - y / H, radius, strength]); }
@@ -950,6 +1021,18 @@ function frame(now) {
     splash(tap.x, tap.y, 0.02, 0.2);
     const [gx, gy] = toGL(tap.x, tap.y); hpBuf.set([gx, gy, 0.3 + 0.7 * arms.Right.level], 0);
   }
+  // Cymatics: each arm sets up a standing pattern; its note sets how fine it is, the chord how many petals.
+  // The petal count can only change while the pattern is flat, so on a new chord it sinks, then rises again.
+  ['Right', 'Left'].forEach((k, i) => {
+    const c = cym[i], note = voices[k]?.mainNote(), lv = arms[k].level;
+    const wantN = 2 + ((CHORDS[harmony.key].root * 2 + i * 3) % 5);    // 2 to 6 petals, set by the chord, different per arm
+    const wantK = note == null ? c.k : 8 + (note - 40) * 0.26;        // higher note, finer pattern
+    const wantA = wantN === c.n ? Math.min(1, lv * 1.8) : 0;
+    c.a += (wantA - c.a) * (wantA > c.a ? 0.04 : 0.05);   // thick oil: it rises and sinks slowly
+    if (wantN !== c.n && c.a < 0.03) c.n = wantN;
+    c.k += (wantK - c.k) * 0.015;
+    cymBuf.set([c.n, c.k, c.a], i * 3);
+  });
   if (look.liquid && look.drops && Math.random() < look.drops / 60)   // ambient rain keeps the surface alive
     splash(Math.random() * W, Math.random() * H, 0.02 + Math.random() * 0.02, 0.25 + Math.random() * 0.35);
   if (progs.orb) {
@@ -977,6 +1060,7 @@ function frame(now) {
     if (look.liquid) {
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, simOK ? simTex[simCur] : null);
       gl.uniform1i(P.u('uSim'), 0); gl.uniform2f(P.u('uSimTexel'), 1 / (simW || 1), 1 / (simH || 1));
+      if (look.prog === 'cymatic') { gl.uniform3fv(P.u('uHP[0]'), hpBuf); gl.uniform3fv(P.u('uCym[0]'), cymBuf); }
       if (!look.prog) {
         gl.uniform4f(P.u('uLook'), look.hand, simOK ? look.wave : 0, look.bubble, look.fill);
         gl.uniform2f(P.u('uSonic'), look.orb || 0, look.refr || 0);

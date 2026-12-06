@@ -60,6 +60,8 @@ The **Look** button on the computer cycles the visual design; `&look=glass` etc.
 - **Glass**, **Water**, **Pulse**: a simulated water surface lit with glassy reflections and colour fringes; the
   wrists drag wakes through it.
 - **Caustics**: a drifting net of warm light, like sun off pool water.
+- **Cymatics**: a dish of dark, thick oil under a ring lamp. Each arm's note makes the oil slowly stand in a symmetric
+  pattern, like a bowl on a speaker: higher notes give finer patterns, each chord a different petal count.
 - **Orb**: the original light design.
 
 ## Setting it up
