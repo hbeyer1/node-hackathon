@@ -38,17 +38,18 @@ Protocol tests (Node 22+): `node --test tests/room-control.test.mjs`.
 
 ## Soft bass and piano chords
 
-- **Bass: on/off** adds a soft mono bass under each harmony change, gently crossfaded, with no reverb.
-  It starts on: a deep sine plus rounded upper harmonics, so small speakers carry its warm body too.
-  The sub fundamental stays at its original level; headphones still reveal the deepest layer.
+- **Bass: on/off** adds a deep, rounded bass under each harmony change, with a soft bloom and no reverb.
+  It starts on: a stronger centred sine, a mellow triangle an octave up, and a quiet, gently detuned
+  stereo body above that. Only the higher layer spreads out; the chest-weight low end stays mono.
+  This replaces the earlier nasal harmonic stack rather than simply making that stack louder.
 - **Keys: Piano chords/Celesta** changes only the fourth instrument band. Piano is the default: four
   soft, slightly imperfect synthesized strings follow the current harmony, rather than the old FM bell.
   The other three instruments, gesture mapping, camera tracking and visual looks are unchanged.
 - **Sound: Piano** fixes the right hand to piano chords; **Sound: Room** follows the left-hand bands.
   In the camera-free demo, drag up/down to change register and left/right to steer the harmony.
 
-`config.js` has `subBass` (level, harmonic `body`, and envelopes) and `piano` (default and chord density).
-Set `subBass.body` to `0` for a pure deep sine, or leave it at `0.6` for the small-speaker voicing.
+`config.js` has `subBass` (level, `body`, upper-body `width`, and envelopes) and `piano` (default and chord density).
+Set `subBass.body` to `0` for just the deep sine, or `width` to `0` for a centred upper layer too.
 For an old-sound comparison, open `?role=demo&bass=0&piano=0`. No shimmer or tape effects are added
 to the live room. The existing pad keeps playing; piano chords sit above it. All sound remains Web Audio
 synthesis, not acoustic piano samples. New synthesis helpers live in `room-sound.js`.
