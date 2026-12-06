@@ -1259,8 +1259,7 @@ float dens(vec2 uv){
 }
 void main(){
   vec2 uv = gl_FragCoord.xy / uRes, q = uv * vec2(1., uRes.y / uRes.x);
-  vec2 wob = vec2(n3(vec3(q / 0.11, uTime * 0.12)), n3(vec3(q / 0.11 + 31.7, uTime * 0.12))) - 0.5;
-  float d = dens(uv + wob * vec2(0.088, 0.029));
+  float d = dens(uv);
   d *= smoothstep(0.01, 0.09, uv.y);                                        // fades out into the floor
   float m = smoothstep(0.25, 0.75, n3(vec3(q / 0.17, uTime * 0.07 + 9.)));
   vec3 a = ramp(d, vec3(5,4,9), vec3(58,22,138), vec3(176,61,255), vec3(255,138,200), vec3(255,246,238));
