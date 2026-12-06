@@ -26,7 +26,7 @@ function room(search = '') {
     const band = { w: [0, 0, 0, 1] }, LOOKS = [{ name: 'Sonic' }];
     ${page.match(/^const mixWeights =.*$/m)[0]}
     const update = ({ ${section('  update(height, level, weights, pan) {', '  // the note of the instrument')} }).update;
-    const nodes = Object.fromEntries(['soundBtn', 'bassBtn'].map(id =>
+    const nodes = Object.fromEntries(['soundBtn', 'bassBtn', 'silhouetteBtn'].map(id =>
       [id, { textContent: '', setAttribute() {} }]));
     const $ = id => nodes[id];
     function setLook(i) { lookIdx = i; }
@@ -34,6 +34,7 @@ function room(search = '') {
     ${section('function roomSettings()', 'const remoteURL =')}
     ({ read: roomSettings, apply: applyRoomSettings, select: setSound,
        setBand: weights => { band.w = weights; }, allowPiano: ready => { pianoReady = ready; },
+       toggleSilhouette: () => nodes.silhouetteBtn.onclick(),
        play: arm => {
          const voice = voices[arm] ||= { arm, out: {}, parts: ZONES.map(() => ({ note: null })) };
          update.call(voice, 0.5, 1, mixWeights(), 0);
@@ -89,4 +90,24 @@ test('Piano is selected and acknowledged as a normal instrument over the remote 
   // Other instruments remain selectable as before.
   screen.apply({ sound: 2 });
   assert.equal(screen.read().sounds[screen.read().sound], 'Flute');
+});
+
+test('silhouette defaults to Filled and remote changes are acknowledged without changing sound or look', t => {
+  const screen = room(), wire = { sent: [], send(message) { this.sent.push(message); }, close() {} };
+  assert.equal(screen.read().silhouetteFilled, true);
+  assert.equal(room('silhouette=lines').read().silhouetteFilled, false);
+  screen.select(4);
+  const host = new RoomHost(wire, screen.read, screen.apply);
+  t.after(() => host.close());
+  for (const [seq, filled] of [[1, false], [2, true]]) {
+    host.receive({ type: 'patch', session: host.session, client: 'phone', seq,
+      at: Date.now(), patch: { silhouetteFilled: filled } });
+    const snapshot = wire.sent.at(-1);
+    assert.equal(snapshot.state.silhouetteFilled, filled);
+    assert.equal(snapshot.ack.seq, seq);
+    assert.equal(snapshot.state.sound, 4);
+    assert.equal(snapshot.state.look, 0);
+  }
+  screen.toggleSilhouette();
+  assert.equal(screen.read().silhouetteFilled, false);
 });

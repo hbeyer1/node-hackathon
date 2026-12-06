@@ -64,6 +64,7 @@ export function validPatch(patch, state) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return {};
   const result = {};
   if (typeof patch.bassOn === 'boolean') result.bassOn = patch.bassOn;
+  if (typeof patch.silhouetteFilled === 'boolean') result.silhouetteFilled = patch.silhouetteFilled;
   if (typeof patch.bassVolume === 'number' && Number.isFinite(patch.bassVolume)) {
     result.bassVolume = Math.min(100, Math.max(0, Math.round(patch.bassVolume)));
   }
